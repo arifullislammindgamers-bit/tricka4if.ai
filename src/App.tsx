@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import {
@@ -6,11 +6,11 @@ import {
   LayoutDashboard,
   Plus,
   LogOut,
-  LogIn,
+  ShieldCheck,
   Trash2,
   Menu,
   X,
-  Sparkles,
+  Terminal,
 } from 'lucide-react';
 import { auth, db, googleProvider } from './firebase';
 import { ApiKeyRecord, AppSettings, ChatMessage, ChatSession } from './types';
@@ -19,11 +19,14 @@ import { Dashboard } from './components/Dashboard';
 
 const DEFAULT_SETTINGS: AppSettings = {
   autoRotation1Hr: true,
+  runDurationMinutes: 90,   // ডিফল্ট ১.৫ ঘণ্টা চলার পর অটো-স্লিপ
+  sleepDurationHours: 12,   // স্লিপ থাকার সময় ১২ ঘণ্টা
   activeKeyId: null,
   selectedModel: 'auto',
+  systemPrompt: '',
 };
 
-const COOLDOWN_DURATION_MS = 15 * 60 * 1000; // লিমিট খেলে ১৫ মিনিট বিশ্রাম
+const RATE_LIMIT_COOLDOWN_MS = 30 * 60 * 1000;
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -36,9 +39,27 @@ export function App() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>('');
 
+  const isLocalWriteRef = useRef(false);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
+      if (currentUser) {
+        try {
+          const cachedKeys = localStorage.getItem(`tricka4if_keys_${currentUser.uid}`);
+          const cachedSettings = localStorage.getItem(`tricka4if_settings_${currentUser.uid}`);
+          const cachedSessions = localStorage.getItem(`tricka4if_sessions_${currentUser.uid}`);
+          if (cachedKeys) setApiKeys(JSON.parse(cachedKeys));
+          if (cachedSettings) setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(cachedSettings) });
+          if (cachedSessions) {
+            const parsed = JSON.parse(cachedSessions);
+            setSessions(parsed);
+            if (parsed.length > 0) setCurrentSessionId(parsed[0].id);
+          }
+        } catch {
+          // ignore
+        }
+      }
       setAuthLoading(false);
     });
     return () => unsub();
@@ -52,32 +73,58 @@ export function App() {
     }
 
     const userDocRef = doc(db, 'users', user.uid);
-    const unsub = onSnapshot(userDocRef, (snap) => {
-      if (snap.exists()) {
-        const data = snap.data();
-        setApiKeys(data.apiKeys || []);
-        setSettings({ ...DEFAULT_SETTINGS, ...(data.settings || {}) });
-        const loadedSessions: ChatSession[] = data.sessions || [];
-        setSessions(loadedSessions);
-
-        if (loadedSessions.length > 0 && !currentSessionId) {
-          setCurrentSessionId(loadedSessions[0].id);
+    const unsub = onSnapshot(
+      userDocRef,
+      (snap) => {
+        if (isLocalWriteRef.current) {
+          isLocalWriteRef.current = false;
+          return;
         }
-      } else {
-        const initialSession: ChatSession = {
-          id: `chat_${Date.now()}`,
-          title: 'নতুন চ্যাট',
-          updatedAt: Date.now(),
-          messages: [],
-        };
-        setDoc(userDocRef, {
-          apiKeys: [],
-          settings: DEFAULT_SETTINGS,
-          sessions: [initialSession],
-        });
-        setCurrentSessionId(initialSession.id);
+
+        if (snap.exists()) {
+          const data = snap.data();
+          const cloudKeys: ApiKeyRecord[] = Array.isArray(data.apiKeys) ? data.apiKeys : [];
+
+          setApiKeys((prevLocal) => {
+            const finalKeys = cloudKeys.length > 0 ? cloudKeys : prevLocal;
+            localStorage.setItem(`tricka4if_keys_${user.uid}`, JSON.stringify(finalKeys));
+            return finalKeys;
+          });
+
+          const mergedSettings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
+          setSettings(mergedSettings);
+          localStorage.setItem(`tricka4if_settings_${user.uid}`, JSON.stringify(mergedSettings));
+
+          const loadedSessions: ChatSession[] = Array.isArray(data.sessions) ? data.sessions : [];
+          if (loadedSessions.length > 0) {
+            setSessions(loadedSessions);
+            localStorage.setItem(`tricka4if_sessions_${user.uid}`, JSON.stringify(loadedSessions));
+            setCurrentSessionId((prev) => prev || loadedSessions[0].id);
+          }
+        } else {
+          const initialSession: ChatSession = {
+            id: `chat_${Date.now()}`,
+            title: 'নতুন চ্যাট',
+            updatedAt: Date.now(),
+            messages: [],
+          };
+          setDoc(
+            userDocRef,
+            {
+              apiKeys: [],
+              settings: DEFAULT_SETTINGS,
+              sessions: [initialSession],
+            },
+            { merge: true }
+          );
+          setSessions([initialSession]);
+          setCurrentSessionId(initialSession.id);
+        }
+      },
+      (err) => {
+        console.error('Firestore sync error:', err);
       }
-    });
+    );
 
     return () => unsub();
   }, [user]);
@@ -88,16 +135,38 @@ export function App() {
     nextSessions: ChatSession[]
   ) => {
     if (!user) return;
-    const userDocRef = doc(db, 'users', user.uid);
-    await setDoc(
-      userDocRef,
-      {
-        apiKeys: nextKeys,
-        settings: nextSettings,
-        sessions: nextSessions,
-      },
-      { merge: true }
-    );
+
+    isLocalWriteRef.current = true;
+    setApiKeys(nextKeys);
+    setSettings(nextSettings);
+    setSessions(nextSessions);
+
+    try {
+      localStorage.setItem(`tricka4if_keys_${user.uid}`, JSON.stringify(nextKeys));
+      localStorage.setItem(`tricka4if_settings_${user.uid}`, JSON.stringify(nextSettings));
+      localStorage.setItem(`tricka4if_sessions_${user.uid}`, JSON.stringify(nextSessions));
+    } catch {
+      // ignore
+    }
+
+    try {
+      const userDocRef = doc(db, 'users', user.uid);
+      await setDoc(
+        userDocRef,
+        {
+          apiKeys: nextKeys,
+          settings: nextSettings,
+          sessions: nextSessions,
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      console.error('Cloud save retry needed:', err);
+    } finally {
+      setTimeout(() => {
+        isLocalWriteRef.current = false;
+      }, 800);
+    }
   };
 
   const handleAddKey = async (newKey: ApiKeyRecord) => {
@@ -120,7 +189,15 @@ export function App() {
 
   const handleToggleKeyStatus = async (id: string) => {
     const nextKeys = apiKeys.map((k) =>
-      k.id === id ? { ...k, isActive: !k.isActive, cooldownUntil: 0 } : k
+      k.id === id ? { ...k, isActive: !k.isActive, cooldownUntil: 0, sleepReason: null } : k
+    );
+    await syncToCloud(nextKeys, settings, sessions);
+  };
+
+  const handleWakeKey = async (id: string) => {
+    const now = Date.now();
+    const nextKeys = apiKeys.map((k) =>
+      k.id === id ? { ...k, cooldownUntil: 0, sleepReason: null, lastRotatedAt: now } : k
     );
     await syncToCloud(nextKeys, settings, sessions);
   };
@@ -131,11 +208,41 @@ export function App() {
         ? {
             ...k,
             cooldownUntil: 0,
+            sleepReason: null,
             usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, requestCount: 0 },
           }
         : k
     );
     await syncToCloud(nextKeys, settings, sessions);
+  };
+
+  // ম্যানুয়ালি বর্তমান স্লটকে Sleep দিয়ে পরের স্লট চালু করা
+  const handleRotateNow = async () => {
+    const now = Date.now();
+    const awakeList = apiKeys.filter(
+      (k) => k.isActive && (!k.cooldownUntil || k.cooldownUntil <= now)
+    );
+    if (awakeList.length < 2) return;
+
+    const currentIdx = Math.max(
+      0,
+      awakeList.findIndex((k) => k.id === settings.activeKeyId)
+    );
+    const currentKey = awakeList[currentIdx];
+    const nextKey = awakeList[(currentIdx + 1) % awakeList.length];
+    const sleepMs = (settings.sleepDurationHours || 12) * 60 * 60 * 1000;
+
+    const nextKeys = apiKeys.map((k) => {
+      if (k.id === currentKey.id) {
+        return { ...k, cooldownUntil: now + sleepMs, sleepReason: 'auto-sleep' as const };
+      }
+      if (k.id === nextKey.id) {
+        return { ...k, lastRotatedAt: now, cooldownUntil: 0, sleepReason: null };
+      }
+      return k;
+    });
+
+    await syncToCloud(nextKeys, { ...settings, activeKeyId: nextKey.id }, sessions);
   };
 
   const handleUpdateSettings = async (partial: Partial<AppSettings>) => {
@@ -145,9 +252,11 @@ export function App() {
 
   const handleMarkKeysCooldown = async (failedKeyIds: string[]) => {
     if (!failedKeyIds.length) return;
-    const until = Date.now() + COOLDOWN_DURATION_MS;
+    const until = Date.now() + RATE_LIMIT_COOLDOWN_MS;
     const nextKeys = apiKeys.map((k) =>
-      failedKeyIds.includes(k.id) ? { ...k, cooldownUntil: until } : k
+      failedKeyIds.includes(k.id)
+        ? { ...k, cooldownUntil: until, sleepReason: 'rate-limit' as const }
+        : k
     );
     await syncToCloud(nextKeys, settings, sessions);
   };
@@ -190,19 +299,36 @@ export function App() {
     usedKeyId: string,
     usage: { promptTokens: number; completionTokens: number; totalTokens: number },
     didRotateByTime: boolean,
+    sleptKeyId: string | null,
     failedKeyIds: string[]
   ) => {
     const now = Date.now();
-    const cooldownTarget = now + COOLDOWN_DURATION_MS;
+    const autoSleepTarget = now + (settings.sleepDurationHours || 12) * 60 * 60 * 1000;
+    const rateLimitTarget = now + RATE_LIMIT_COOLDOWN_MS;
 
     const nextKeys = apiKeys.map((k) => {
-      if (failedKeyIds.includes(k.id)) {
-        return { ...k, cooldownUntil: cooldownTarget };
+      // ১. সময় শেষ হওয়া স্লটটি Auto-Sleep-এ পাঠানো
+      if (sleptKeyId && k.id === sleptKeyId) {
+        return {
+          ...k,
+          cooldownUntil: autoSleepTarget,
+          sleepReason: 'auto-sleep' as const,
+        };
       }
+      // ২. রেট-লিমিট খাওয়া স্লট কুলডাউনে পাঠানো
+      if (failedKeyIds.includes(k.id)) {
+        return {
+          ...k,
+          cooldownUntil: rateLimitTarget,
+          sleepReason: 'rate-limit' as const,
+        };
+      }
+      // ৩. বর্তমান ব্যবহৃত স্লটের টোকেন ও টাইমার আপডেট
       if (k.id !== usedKeyId) return k;
       return {
         ...k,
         cooldownUntil: 0,
+        sleepReason: null,
         lastRotatedAt: didRotateByTime || settings.activeKeyId !== usedKeyId ? now : k.lastRotatedAt,
         usage: {
           promptTokens: (k.usage?.promptTokens || 0) + usage.promptTokens,
@@ -248,32 +374,39 @@ export function App() {
 
   if (authLoading) {
     return (
-      <div className="h-screen bg-[#131314] flex items-center justify-center text-gray-300 text-sm">
-        লোড হচ্ছে...
+      <div className="h-[100dvh] bg-[#0d0e11] flex flex-col items-center justify-center text-cyan-400 text-sm gap-2">
+        <Terminal className="w-7 h-7 animate-pulse" />
+        <span>TRICK A4IF AI লোড হচ্ছে...</span>
       </div>
     );
   }
 
   if (!user) {
     return (
-      <div className="h-screen bg-[#131314] flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-[#1e1f20] border border-[#2e2f32] rounded-3xl p-8 text-center space-y-6">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-purple-600 mx-auto flex items-center justify-center">
-            <Sparkles className="w-8 h-8 text-white" />
+      <div className="h-[100dvh] bg-[#0d0e11] flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-[#16181d] border border-[#262932] rounded-3xl p-8 text-center space-y-6 shadow-2xl">
+          <div className="w-16 h-16 rounded-2xl bg-cyan-500/15 border border-cyan-400/30 mx-auto flex items-center justify-center">
+            <Terminal className="w-8 h-8 text-cyan-400" />
           </div>
           <div>
-            <h1 className="text-2xl font-bold text-white">Custom Gemini AI Router</h1>
-            <p className="text-sm text-gray-400 mt-2">
-              আপনার ফোন ও ল্যাপটপে ফ্রি API Keys, অটো-রোটেশন এবং চ্যাট হিস্ট্রি সিঙ্ক রাখতে Google দিয়ে সাইন-ইন করুন।
+            <span className="text-[11px] font-bold tracking-widest text-cyan-400 uppercase">
+              TRICK A4IF OFFICIAL
+            </span>
+            <h1 className="text-2xl font-bold text-white mt-1">TRICK A4IF AI Studio</h1>
+            <p className="text-xs sm:text-sm text-gray-400 mt-2">
+              আপনার মোবাইল ও ল্যাপটপে ৩৫+ ফ্রি AI স্লট, অটো-স্লিপ রোটেশন এবং চ্যাট হিস্ট্রি সিঙ্ক রাখতে অ্যাকাউন্ট ভেরিফাই করুন।
             </p>
           </div>
           <button
             onClick={() => signInWithPopup(auth, googleProvider)}
-            className="w-full py-3 px-4 bg-white hover:bg-gray-100 text-black font-semibold rounded-xl flex items-center justify-center gap-2 transition"
+            className="w-full py-3.5 px-4 bg-cyan-600 hover:bg-cyan-500 text-white font-semibold rounded-xl flex items-center justify-center gap-2 transition shadow-lg shadow-cyan-600/20"
           >
-            <LogIn className="w-5 h-5" />
-            Google দিয়ে লগইন করুন
+            <ShieldCheck className="w-5 h-5" />
+            Continue to Workspace
           </button>
+          <div className="text-[11px] text-gray-500">
+            Powered by <span className="text-gray-300 font-semibold">TRICK A4IF</span>
+          </div>
         </div>
       </div>
     );
@@ -282,25 +415,32 @@ export function App() {
   const activeSession = sessions.find((s) => s.id === currentSessionId);
 
   return (
-    <div className="h-screen bg-[#131314] text-[#e3e3e3] flex overflow-hidden">
+    <div className="h-[100dvh] bg-[#0d0e11] text-[#e3e3e3] flex overflow-hidden">
       {sidebarOpen && (
         <div
           onClick={() => setSidebarOpen(false)}
-          className="fixed inset-0 bg-black/60 z-20 md:hidden"
+          className="fixed inset-0 bg-black/70 z-20 md:hidden"
         />
       )}
 
       <aside
-        className={`fixed md:static inset-y-0 left-0 z-30 w-68 bg-[#1e1f20] border-r border-[#28292c] flex flex-col transition-transform duration-200 ${
+        className={`fixed md:static inset-y-0 left-0 z-30 w-72 bg-[#12141a] border-r border-[#222630] flex flex-col transition-transform duration-200 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         }`}
       >
-        <div className="p-4 flex items-center justify-between border-b border-[#28292c]">
-          <span className="font-bold text-white flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-blue-400" />
-            Gemini Custom
-          </span>
-          <button onClick={() => setSidebarOpen(false)} className="md:hidden text-gray-400">
+        <div className="p-4 flex items-center justify-between border-b border-[#222630]">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center">
+              <Terminal className="w-4 h-4 text-cyan-400" />
+            </div>
+            <div>
+              <span className="font-bold text-white text-sm tracking-wide block leading-none">
+                TRICK A4IF
+              </span>
+              <span className="text-[10px] text-cyan-400 font-medium">35-SLOT AI STUDIO</span>
+            </div>
+          </div>
+          <button onClick={() => setSidebarOpen(false)} className="md:hidden text-gray-400 p-1">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -308,9 +448,9 @@ export function App() {
         <div className="p-3 space-y-1.5">
           <button
             onClick={handleNewChat}
-            className="w-full py-2.5 px-3 rounded-xl bg-[#282a2d] hover:bg-[#333538] text-white text-sm font-medium flex items-center gap-2 transition"
+            className="w-full py-2.5 px-3 rounded-xl bg-[#1a1d24] hover:bg-[#222630] border border-[#2a2f3b] text-white text-sm font-medium flex items-center gap-2 transition"
           >
-            <Plus className="w-4 h-4 text-blue-400" />
+            <Plus className="w-4 h-4 text-cyan-400" />
             নতুন চ্যাট
           </button>
 
@@ -319,10 +459,10 @@ export function App() {
               setActiveTab('chat');
               setSidebarOpen(false);
             }}
-            className={`w-full py-2 px-3 rounded-xl text-sm flex items-center gap-2 transition ${
+            className={`w-full py-2.5 px-3 rounded-xl text-sm flex items-center gap-2 transition ${
               activeTab === 'chat'
-                ? 'bg-blue-600/20 text-blue-300 font-medium'
-                : 'text-gray-400 hover:bg-[#282a2d]'
+                ? 'bg-cyan-600/20 text-cyan-300 font-medium border border-cyan-500/30'
+                : 'text-gray-400 hover:bg-[#1a1d24]'
             }`}
           >
             <MessageSquare className="w-4 h-4" />
@@ -334,18 +474,18 @@ export function App() {
               setActiveTab('dashboard');
               setSidebarOpen(false);
             }}
-            className={`w-full py-2 px-3 rounded-xl text-sm flex items-center justify-between transition ${
+            className={`w-full py-2.5 px-3 rounded-xl text-sm flex items-center justify-between transition ${
               activeTab === 'dashboard'
-                ? 'bg-blue-600/20 text-blue-300 font-medium'
-                : 'text-gray-400 hover:bg-[#282a2d]'
+                ? 'bg-cyan-600/20 text-cyan-300 font-medium border border-cyan-500/30'
+                : 'text-gray-400 hover:bg-[#1a1d24]'
             }`}
           >
             <span className="flex items-center gap-2">
               <LayoutDashboard className="w-4 h-4" />
               API ড্যাশবোর্ড
             </span>
-            <span className="text-xs px-2 py-0.5 rounded-full bg-[#131314] text-gray-300">
-              {apiKeys.length}
+            <span className="text-xs px-2 py-0.5 rounded-full bg-[#0d0e11] text-cyan-300 border border-[#2a2f3b]">
+              {apiKeys.length}/35
             </span>
           </button>
         </div>
@@ -362,16 +502,16 @@ export function App() {
                 setActiveTab('chat');
                 setSidebarOpen(false);
               }}
-              className={`group flex items-center justify-between px-3 py-2 rounded-xl text-xs cursor-pointer transition ${
+              className={`group flex items-center justify-between px-3 py-2.5 rounded-xl text-xs cursor-pointer transition ${
                 currentSessionId === s.id && activeTab === 'chat'
-                  ? 'bg-[#282a2d] text-white'
-                  : 'text-gray-400 hover:bg-[#252629]'
+                  ? 'bg-[#1e222b] text-white'
+                  : 'text-gray-400 hover:bg-[#181b22]'
               }`}
             >
               <span className="truncate pr-2">{s.title}</span>
               <button
                 onClick={(e) => handleDeleteSession(s.id, e)}
-                className="opacity-0 group-hover:opacity-100 text-gray-500 hover:text-red-400"
+                className="opacity-70 md:opacity-0 group-hover:opacity-100 text-gray-500 hover:text-red-400 p-0.5"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -379,34 +519,40 @@ export function App() {
           ))}
         </div>
 
-        <div className="p-3 border-t border-[#28292c] flex items-center justify-between">
-          <div className="truncate text-xs">
-            <div className="font-medium text-white truncate">{user.displayName}</div>
-            <div className="text-gray-400 truncate">{user.email}</div>
+        <div className="p-3 border-t border-[#222630] space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="truncate text-xs">
+              <div className="font-medium text-white truncate">{user.displayName || 'User'}</div>
+              <div className="text-gray-400 truncate text-[11px]">{user.email}</div>
+            </div>
+            <button
+              onClick={() => signOut(auth)}
+              title="লগআউট"
+              className="p-2 rounded-lg text-gray-400 hover:text-red-400 hover:bg-[#1a1d24]"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            onClick={() => signOut(auth)}
-            title="লগআউট"
-            className="p-2 rounded-lg text-gray-400 hover:text-red-400 hover:bg-[#282a2d]"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+          <div className="text-[10px] text-center text-gray-500 pt-1 border-t border-[#1c1f26]">
+            Powered by <span className="text-cyan-400 font-semibold">TRICK A4IF</span>
+          </div>
         </div>
       </aside>
 
       <main className="flex-1 flex flex-col h-full overflow-hidden">
-        <header className="md:hidden h-12 border-b border-[#28292c] px-4 flex items-center justify-between bg-[#1e1f20] shrink-0">
-          <button onClick={() => setSidebarOpen(true)} className="text-gray-300">
+        <header className="md:hidden h-12 border-b border-[#222630] px-3 flex items-center justify-between bg-[#12141a] shrink-0">
+          <button onClick={() => setSidebarOpen(true)} className="text-gray-300 p-1">
             <Menu className="w-5 h-5" />
           </button>
-          <span className="text-sm font-semibold text-white">
-            {activeTab === 'chat' ? 'Gemini Chat' : 'API Dashboard'}
+          <span className="text-sm font-bold text-white flex items-center gap-1.5">
+            <Terminal className="w-4 h-4 text-cyan-400" />
+            TRICK A4IF
           </span>
           <button
             onClick={() => setActiveTab(activeTab === 'chat' ? 'dashboard' : 'chat')}
-            className="text-xs text-blue-400 font-medium"
+            className="text-xs px-2.5 py-1 rounded-lg bg-cyan-500/15 text-cyan-300 font-medium border border-cyan-500/30"
           >
-            {activeTab === 'chat' ? 'ড্যাশবোর্ড' : 'চ্যাট'}
+            {activeTab === 'chat' ? `Slots (${apiKeys.length}/35)` : 'চ্যাট'}
           </button>
         </header>
 
@@ -417,7 +563,9 @@ export function App() {
             onAddKey={handleAddKey}
             onDeleteKey={handleDeleteKey}
             onToggleKeyStatus={handleToggleKeyStatus}
+            onWakeKey={handleWakeKey}
             onResetUsage={handleResetUsage}
+            onRotateNow={handleRotateNow}
             onUpdateSettings={handleUpdateSettings}
           />
         ) : (
