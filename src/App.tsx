@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, lazy, Suspense } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import {
@@ -15,29 +15,54 @@ import {
 import { auth, db, googleProvider } from './firebase';
 import { ApiKeyRecord, AppSettings, ChatMessage, ChatSession } from './types';
 import { ChatArea } from './components/ChatArea';
-import { Dashboard } from './components/Dashboard';
+
+// ড্যাশবোর্ড লেজি-লোড করা হয়েছে যাতে মেইন চ্যাট পেজ তাৎক্ষণিক ওপেন হয়
+const Dashboard = lazy(() =>
+  import('./components/Dashboard').then((mod) => ({ default: mod.Dashboard }))
+);
 
 const DEFAULT_SETTINGS: AppSettings = {
   autoRotation1Hr: true,
-  runDurationMinutes: 90,   // ডিফল্ট ১.৫ ঘণ্টা চলার পর অটো-স্লিপ
-  sleepDurationHours: 12,   // স্লিপ থাকার সময় ১২ ঘণ্টা
+  runDurationMinutes: 90,
+  sleepDurationHours: 12,
   activeKeyId: null,
   selectedModel: 'auto',
   systemPrompt: '',
+  fastMode: true,
 };
 
 const RATE_LIMIT_COOLDOWN_MS = 30 * 60 * 1000;
 
+function readInitialCache() {
+  try {
+    const lastUid = localStorage.getItem('tricka4if_last_uid');
+    if (!lastUid) return null;
+    const keys = JSON.parse(localStorage.getItem(`tricka4if_keys_${lastUid}`) || '[]');
+    const settings = JSON.parse(localStorage.getItem(`tricka4if_settings_${lastUid}`) || '{}');
+    const sessions = JSON.parse(localStorage.getItem(`tricka4if_sessions_${lastUid}`) || '[]');
+    return { lastUid, keys, settings, sessions };
+  } catch {
+    return null;
+  }
+}
+
 export function App() {
+  const initialCache = readInitialCache();
+
   const [user, setUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [authLoading, setAuthLoading] = useState(!initialCache);
   const [activeTab, setActiveTab] = useState<'chat' | 'dashboard'>('chat');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [currentSessionId, setCurrentSessionId] = useState<string>('');
+  const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>(initialCache?.keys || []);
+  const [settings, setSettings] = useState<AppSettings>({
+    ...DEFAULT_SETTINGS,
+    ...(initialCache?.settings || {}),
+  });
+  const [sessions, setSessions] = useState<ChatSession[]>(initialCache?.sessions || []);
+  const [currentSessionId, setCurrentSessionId] = useState<string>(
+    initialCache?.sessions?.[0]?.id || ''
+  );
 
   const isLocalWriteRef = useRef(false);
 
@@ -45,6 +70,7 @@ export function App() {
     const unsub = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       if (currentUser) {
+        localStorage.setItem('tricka4if_last_uid', currentUser.uid);
         try {
           const cachedKeys = localStorage.getItem(`tricka4if_keys_${currentUser.uid}`);
           const cachedSettings = localStorage.getItem(`tricka4if_settings_${currentUser.uid}`);
@@ -54,11 +80,13 @@ export function App() {
           if (cachedSessions) {
             const parsed = JSON.parse(cachedSessions);
             setSessions(parsed);
-            if (parsed.length > 0) setCurrentSessionId(parsed[0].id);
+            if (parsed.length > 0) setCurrentSessionId((prev) => prev || parsed[0].id);
           }
         } catch {
           // ignore
         }
+      } else {
+        localStorage.removeItem('tricka4if_last_uid');
       }
       setAuthLoading(false);
     });
@@ -66,11 +94,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!user) {
-      setApiKeys([]);
-      setSessions([]);
-      return;
-    }
+    if (!user) return;
 
     const userDocRef = doc(db, 'users', user.uid);
     const unsub = onSnapshot(
@@ -134,7 +158,8 @@ export function App() {
     nextSettings: AppSettings,
     nextSessions: ChatSession[]
   ) => {
-    if (!user) return;
+    const uid = user?.uid || localStorage.getItem('tricka4if_last_uid');
+    if (!uid) return;
 
     isLocalWriteRef.current = true;
     setApiKeys(nextKeys);
@@ -142,30 +167,32 @@ export function App() {
     setSessions(nextSessions);
 
     try {
-      localStorage.setItem(`tricka4if_keys_${user.uid}`, JSON.stringify(nextKeys));
-      localStorage.setItem(`tricka4if_settings_${user.uid}`, JSON.stringify(nextSettings));
-      localStorage.setItem(`tricka4if_sessions_${user.uid}`, JSON.stringify(nextSessions));
+      localStorage.setItem(`tricka4if_keys_${uid}`, JSON.stringify(nextKeys));
+      localStorage.setItem(`tricka4if_settings_${uid}`, JSON.stringify(nextSettings));
+      localStorage.setItem(`tricka4if_sessions_${uid}`, JSON.stringify(nextSessions));
     } catch {
       // ignore
     }
 
-    try {
-      const userDocRef = doc(db, 'users', user.uid);
-      await setDoc(
-        userDocRef,
-        {
-          apiKeys: nextKeys,
-          settings: nextSettings,
-          sessions: nextSessions,
-        },
-        { merge: true }
-      );
-    } catch (err) {
-      console.error('Cloud save retry needed:', err);
-    } finally {
-      setTimeout(() => {
-        isLocalWriteRef.current = false;
-      }, 800);
+    if (user) {
+      try {
+        const userDocRef = doc(db, 'users', user.uid);
+        await setDoc(
+          userDocRef,
+          {
+            apiKeys: nextKeys,
+            settings: nextSettings,
+            sessions: nextSessions,
+          },
+          { merge: true }
+        );
+      } catch (err) {
+        console.error('Cloud save retry needed:', err);
+      } finally {
+        setTimeout(() => {
+          isLocalWriteRef.current = false;
+        }, 800);
+      }
     }
   };
 
@@ -216,7 +243,6 @@ export function App() {
     await syncToCloud(nextKeys, settings, sessions);
   };
 
-  // ম্যানুয়ালি বর্তমান স্লটকে Sleep দিয়ে পরের স্লট চালু করা
   const handleRotateNow = async () => {
     const now = Date.now();
     const awakeList = apiKeys.filter(
@@ -307,7 +333,6 @@ export function App() {
     const rateLimitTarget = now + RATE_LIMIT_COOLDOWN_MS;
 
     const nextKeys = apiKeys.map((k) => {
-      // ১. সময় শেষ হওয়া স্লটটি Auto-Sleep-এ পাঠানো
       if (sleptKeyId && k.id === sleptKeyId) {
         return {
           ...k,
@@ -315,7 +340,6 @@ export function App() {
           sleepReason: 'auto-sleep' as const,
         };
       }
-      // ২. রেট-লিমিট খাওয়া স্লট কুলডাউনে পাঠানো
       if (failedKeyIds.includes(k.id)) {
         return {
           ...k,
@@ -323,7 +347,6 @@ export function App() {
           sleepReason: 'rate-limit' as const,
         };
       }
-      // ৩. বর্তমান ব্যবহৃত স্লটের টোকেন ও টাইমার আপডেট
       if (k.id !== usedKeyId) return k;
       return {
         ...k,
@@ -376,12 +399,12 @@ export function App() {
     return (
       <div className="h-[100dvh] bg-[#0d0e11] flex flex-col items-center justify-center text-cyan-400 text-sm gap-2">
         <Terminal className="w-7 h-7 animate-pulse" />
-        <span>TRICK A4IF AI লোড হচ্ছে...</span>
+        <span>TRICK A4IF AI...</span>
       </div>
     );
   }
 
-  if (!user) {
+  if (!user && !initialCache) {
     return (
       <div className="h-[100dvh] bg-[#0d0e11] flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-[#16181d] border border-[#262932] rounded-3xl p-8 text-center space-y-6 shadow-2xl">
@@ -522,8 +545,10 @@ export function App() {
         <div className="p-3 border-t border-[#222630] space-y-2">
           <div className="flex items-center justify-between">
             <div className="truncate text-xs">
-              <div className="font-medium text-white truncate">{user.displayName || 'User'}</div>
-              <div className="text-gray-400 truncate text-[11px]">{user.email}</div>
+              <div className="font-medium text-white truncate">
+                {user?.displayName || 'TRICK A4IF Member'}
+              </div>
+              <div className="text-gray-400 truncate text-[11px]">{user?.email || 'Synced'}</div>
             </div>
             <button
               onClick={() => signOut(auth)}
@@ -557,17 +582,25 @@ export function App() {
         </header>
 
         {activeTab === 'dashboard' ? (
-          <Dashboard
-            apiKeys={apiKeys}
-            settings={settings}
-            onAddKey={handleAddKey}
-            onDeleteKey={handleDeleteKey}
-            onToggleKeyStatus={handleToggleKeyStatus}
-            onWakeKey={handleWakeKey}
-            onResetUsage={handleResetUsage}
-            onRotateNow={handleRotateNow}
-            onUpdateSettings={handleUpdateSettings}
-          />
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-cyan-400 text-xs">
+                ড্যাশবোর্ড লোড হচ্ছে...
+              </div>
+            }
+          >
+            <Dashboard
+              apiKeys={apiKeys}
+              settings={settings}
+              onAddKey={handleAddKey}
+              onDeleteKey={handleDeleteKey}
+              onToggleKeyStatus={handleToggleKeyStatus}
+              onWakeKey={handleWakeKey}
+              onResetUsage={handleResetUsage}
+              onRotateNow={handleRotateNow}
+              onUpdateSettings={handleUpdateSettings}
+            />
+          </Suspense>
         ) : (
           <ChatArea
             messages={activeSession?.messages || []}
