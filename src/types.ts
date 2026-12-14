@@ -9,7 +9,7 @@ export interface ApiKeyRecord {
   isActive: boolean;
   addedAt: number;
   lastRotatedAt: number;
-  cooldownUntil: number; // রেট-লিমিট বা অটো-স্লিপ শেষ হওয়ার সময় (Timestamp)
+  cooldownUntil: number;
   sleepReason?: 'auto-sleep' | 'rate-limit' | null;
   usage: {
     promptTokens: number;
@@ -64,9 +64,10 @@ export interface ChatSession {
 
 export interface AppSettings {
   autoRotation1Hr: boolean;
-  runDurationMinutes: number;   // ৬০, ৯০, বা ১২০ মিনিট (১ থেকে ২ ঘণ্টা)
-  sleepDurationHours: number;   // অটো-স্লিপ কত ঘণ্টা থাকবে (যেমন ১২ বা ২২ ঘণ্টা)
+  runDurationMinutes: number;
+  sleepDurationHours: number;
   activeKeyId: string | null;
   selectedModel: string;
   systemPrompt: string;
+  fastMode: boolean; // ফাস্ট রেসপন্স ও কুইক ফেইলওভার মোড
 }
