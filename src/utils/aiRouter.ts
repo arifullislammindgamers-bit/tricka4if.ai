@@ -34,6 +34,24 @@ export interface StreamCallbacks {
   signal?: AbortSignal;
 }
 
+const EXCLUDED_GEMINI_KEYWORDS = [
+  'embedding',
+  'aqa',
+  'imagen',
+  'veo',
+  'tts',
+  'audio',
+  'image',
+  'robotics',
+  'computer-use',
+  'bisect',
+];
+
+function isSafeGeminiChatModel(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  return !EXCLUDED_GEMINI_KEYWORDS.some((kw) => lower.includes(kw));
+}
+
 const PROVIDERS: ProviderConfig[] = [
   {
     id: 'gemini',
@@ -44,26 +62,20 @@ const PROVIDERS: ProviderConfig[] = [
       const validChatModels = (data.models || [])
         .filter((m: any) => {
           const methods: string[] = m.supportedGenerationMethods || [];
-          const name: string = (m.name || '').toLowerCase();
-          return (
-            methods.includes('generateContent') &&
-            !name.includes('embedding') &&
-            !name.includes('aqa') &&
-            !name.includes('imagen') &&
-            !name.includes('veo')
-          );
+          const cleanName = (m.name || '').replace('models/', '');
+          return methods.includes('generateContent') && isSafeGeminiChatModel(cleanName);
         })
         .map((m: any) => m.name.replace('models/', ''));
 
-      // ফ্ল্যাশ ও লেটেস্ট চ্যাট মডেলগুলোকে সবার আগে (Default হিসেবে) সাজানো
       return validChatModels.sort((a: string, b: string) => {
         const score = (id: string) => {
           if (id === 'gemini-2.5-flash') return 100;
-          if (id === 'gemini-2.0-flash') return 90;
-          if (id.includes('2.5-flash')) return 85;
-          if (id.includes('2.0-flash')) return 80;
-          if (id.includes('1.5-flash')) return 70;
-          if (id.includes('pro')) return 60;
+          if (id === 'gemini-2.0-flash') return 95;
+          if (id === 'gemini-2.0-flash-lite') return 90;
+          if (id === 'gemini-1.5-flash') return 85;
+          if (id === 'gemini-2.5-pro') return 80;
+          if (id.includes('flash') && !id.includes('preview') && !id.includes('exp')) return 75;
+          if (id.includes('pro') && !id.includes('preview') && !id.includes('exp')) return 65;
           return 10;
         };
         return score(b) - score(a);
@@ -294,33 +306,37 @@ export async function detectApiKeyClient(apiKey: string) {
   );
 }
 
-// পুরনো সেভ করা কী-এর ক্ষেত্রেও যেন নিরাপদ চ্যাট মডেল সিলেক্ট হয়
-function pickBestModelForSlot(keyItem: KeyEntry, preferredModel?: string): string {
+// প্রতিটি কী-এর জন্য সর্বোচ্চ ৩টি নিরাপদ ক্যান্ডিডেট মডেল তৈরি করা
+function getCandidateModelsForSlot(keyItem: KeyEntry, preferredModel?: string): string[] {
   if (preferredModel && keyItem.models.includes(preferredModel)) {
-    return preferredModel;
+    return [preferredModel];
   }
+
   if (keyItem.providerId === 'gemini') {
-    const safeModels = keyItem.models.filter(
-      (m) =>
-        !m.toLowerCase().includes('embedding') &&
-        !m.toLowerCase().includes('aqa') &&
-        !m.toLowerCase().includes('imagen') &&
-        !m.toLowerCase().includes('veo')
-    );
-    const preferredOrder = [
+    const safeModels = keyItem.models.filter((m) => isSafeGeminiChatModel(m));
+    const stablePriority = [
       'gemini-2.5-flash',
       'gemini-2.0-flash',
       'gemini-2.0-flash-lite',
       'gemini-1.5-flash',
       'gemini-2.5-pro',
     ];
-    for (const p of preferredOrder) {
-      if (safeModels.includes(p)) return p;
+    const ordered: string[] = [];
+    for (const p of stablePriority) {
+      if (safeModels.includes(p)) ordered.push(p);
     }
-    if (safeModels.length > 0) return safeModels[0];
-    return 'gemini-2.0-flash';
+    for (const m of safeModels) {
+      if (!ordered.includes(m) && !m.includes('preview') && !m.includes('exp')) {
+        ordered.push(m);
+      }
+    }
+    if (ordered.length === 0) {
+      return ['gemini-2.5-flash', 'gemini-2.0-flash'];
+    }
+    return ordered.slice(0, 3);
   }
-  return keyItem.models[0] || '';
+
+  return keyItem.models.slice(0, 2);
 }
 
 interface StreamResult {
@@ -460,7 +476,7 @@ async function streamGemini(
             };
           }
         } catch {
-          // ignore partial JSON
+          // ignore
         }
       }
     }
@@ -728,159 +744,148 @@ export async function streamChatWithAutoSwitch(params: {
 
   for (let i = 0; i < filteredKeys.length; i++) {
     const keyItem = filteredKeys[i];
-    const modelToUse = pickBestModelForSlot(keyItem, preferredModel);
+    const modelsToTry = getCandidateModelsForSlot(keyItem, preferredModel);
 
-    if (!modelToUse) continue;
+    for (const modelToUse of modelsToTry) {
+      const currentMessages: RouterChatMessage[] =
+        combinedReply.trim().length > 0
+          ? [
+              ...messages,
+              { role: 'assistant', content: combinedReply },
+              {
+                role: 'user',
+                content:
+                  'Continue generating from the exact character where you stopped above. Do not repeat anything already written, do not add introductory text, just seamlessly finish the remaining code or answer.',
+              },
+            ]
+          : messages;
 
-    const currentMessages: RouterChatMessage[] =
-      combinedReply.trim().length > 0
-        ? [
-            ...messages,
-            { role: 'assistant', content: combinedReply },
-            {
-              role: 'user',
-              content:
-                'Continue generating from the exact character where you stopped above. Do not repeat anything already written, do not add introductory text, just seamlessly finish the remaining code or answer.',
-            },
-          ]
-        : messages;
+      const slotStartedAt = keyItem.lastRotatedAt || keyItem.addedAt || Date.now();
+      const hasMoreBackups = i < filteredKeys.length - 1;
 
-    const slotStartedAt = keyItem.lastRotatedAt || keyItem.addedAt || Date.now();
-    const hasMoreBackups = i < filteredKeys.length - 1;
-
-    const shouldStopForRotation = () => {
-      if (!autoRotationEnabled || !hasMoreBackups) return false;
-      return Date.now() - slotStartedAt >= runLimitMs;
-    };
-
-    const handleDelta = (delta: string) => {
-      combinedReply += delta;
-      callbacks.onChunk(combinedReply, keyItem.providerName, modelToUse);
-    };
-
-    let stepResult: StreamResult;
-
-    if (keyItem.providerId === 'gemini') {
-      stepResult = await streamGemini(
-        keyItem.apiKey,
-        modelToUse,
-        currentMessages,
-        systemPrompt,
-        handleDelta,
-        shouldStopForRotation,
-        callbacks.signal
-      );
-    } else if (keyItem.providerId === 'cohere') {
-      stepResult = await streamCohere(
-        keyItem.apiKey,
-        modelToUse,
-        currentMessages,
-        systemPrompt,
-        handleDelta,
-        callbacks.signal
-      );
-    } else {
-      stepResult = await streamOpenAICompatible(
-        keyItem.providerId,
-        keyItem.apiKey,
-        modelToUse,
-        currentMessages,
-        systemPrompt,
-        handleDelta,
-        shouldStopForRotation,
-        callbacks.signal
-      );
-    }
-
-    totalUsage.promptTokens += stepResult.usage.promptTokens;
-    totalUsage.completionTokens += stepResult.usage.completionTokens;
-    totalUsage.totalTokens += stepResult.usage.totalTokens;
-
-    if (stepResult.text.length > 0) {
-      lastUsedKey = keyItem;
-      lastUsedModel = modelToUse;
-    }
-
-    if (stepResult.interruptedBy === 'none') {
-      return {
-        reply: combinedReply,
-        usage: totalUsage,
-        usedKeyId: lastUsedKey.id,
-        usedProvider: lastUsedKey.providerName,
-        usedModel: lastUsedModel || modelToUse,
-        switched: didSwitchMidStream || lastUsedKey.id !== filteredKeys[0].id,
-        sleptKeyIds,
-        failedKeyIds,
+      const shouldStopForRotation = () => {
+        if (!autoRotationEnabled || !hasMoreBackups) return false;
+        return Date.now() - slotStartedAt >= runLimitMs;
       };
-    }
 
-    if (stepResult.interruptedBy === 'time_limit') {
-      sleptKeyIds.push(keyItem.id);
-      if (hasMoreBackups && handoffCount < MAX_HANDOFFS) {
-        didSwitchMidStream = true;
-        handoffCount++;
-        const nextKey = filteredKeys[i + 1];
-        const nextModel = pickBestModelForSlot(nextKey, preferredModel);
-        callbacks.onSwitch?.(
-          keyItem.providerName,
-          nextKey.providerName,
-          nextModel,
-          'সময় পূর্ণ হওয়ায় Auto-Sleep ও লাইভ হ্যান্ডওভার'
+      const handleDelta = (delta: string) => {
+        combinedReply += delta;
+        callbacks.onChunk(combinedReply, keyItem.providerName, modelToUse);
+      };
+
+      let stepResult: StreamResult;
+
+      if (keyItem.providerId === 'gemini') {
+        stepResult = await streamGemini(
+          keyItem.apiKey,
+          modelToUse,
+          currentMessages,
+          systemPrompt,
+          handleDelta,
+          shouldStopForRotation,
+          callbacks.signal
         );
-        continue;
-      }
-    }
-
-    if (stepResult.interruptedBy === 'max_tokens') {
-      if (hasMoreBackups && handoffCount < MAX_HANDOFFS) {
-        didSwitchMidStream = true;
-        handoffCount++;
-        const nextKey = filteredKeys[i + 1];
-        const nextModel = pickBestModelForSlot(nextKey, preferredModel);
-        callbacks.onSwitch?.(
-          keyItem.providerName,
-          nextKey.providerName,
-          nextModel,
-          'আউটপুট লিমিট পূর্ণ হওয়ায় পরের মডেলে কন্টিনিউ'
+      } else if (keyItem.providerId === 'cohere') {
+        stepResult = await streamCohere(
+          keyItem.apiKey,
+          modelToUse,
+          currentMessages,
+          systemPrompt,
+          handleDelta,
+          callbacks.signal
         );
-        continue;
+      } else {
+        stepResult = await streamOpenAICompatible(
+          keyItem.providerId,
+          keyItem.apiKey,
+          modelToUse,
+          currentMessages,
+          systemPrompt,
+          handleDelta,
+          shouldStopForRotation,
+          callbacks.signal
+        );
       }
-    }
 
-    if (stepResult.interruptedBy === 'error') {
-      errors.push(`${keyItem.providerName} (${modelToUse}): ${stepResult.errorMessage}`);
-      if (
-        stepResult.errorStatus === 429 ||
-        stepResult.errorStatus === 402 ||
-        stepResult.errorStatus === 403
-      ) {
-        failedKeyIds.push(keyItem.id);
+      totalUsage.promptTokens += stepResult.usage.promptTokens;
+      totalUsage.completionTokens += stepResult.usage.completionTokens;
+      totalUsage.totalTokens += stepResult.usage.totalTokens;
+
+      if (stepResult.text.length > 0) {
+        lastUsedKey = keyItem;
+        lastUsedModel = modelToUse;
       }
 
-      if (hasMoreBackups && handoffCount < MAX_HANDOFFS) {
-        if (combinedReply.length > 0) {
+      if (stepResult.interruptedBy === 'none') {
+        return {
+          reply: combinedReply,
+          usage: totalUsage,
+          usedKeyId: lastUsedKey.id,
+          usedProvider: lastUsedKey.providerName,
+          usedModel: lastUsedModel || modelToUse,
+          switched: didSwitchMidStream || lastUsedKey.id !== filteredKeys[0].id,
+          sleptKeyIds,
+          failedKeyIds,
+        };
+      }
+
+      if (stepResult.interruptedBy === 'time_limit') {
+        sleptKeyIds.push(keyItem.id);
+        if (hasMoreBackups && handoffCount < MAX_HANDOFFS) {
           didSwitchMidStream = true;
           handoffCount++;
           const nextKey = filteredKeys[i + 1];
-          const nextModel = pickBestModelForSlot(nextKey, preferredModel);
+          const nextModel = getCandidateModelsForSlot(nextKey, preferredModel)[0];
           callbacks.onSwitch?.(
             keyItem.providerName,
             nextKey.providerName,
             nextModel,
-            'লিমিট শেষ হওয়ায় মাঝপথে অটো-সুইচ'
+            'সময় পূর্ণ হওয়ায় Auto-Sleep ও লাইভ হ্যান্ডওভার'
           );
+          break; // পরের কী-তে যাবে
         }
-        continue;
+      }
+
+      if (stepResult.interruptedBy === 'max_tokens') {
+        if (hasMoreBackups && handoffCount < MAX_HANDOFFS) {
+          didSwitchMidStream = true;
+          handoffCount++;
+          const nextKey = filteredKeys[i + 1];
+          const nextModel = getCandidateModelsForSlot(nextKey, preferredModel)[0];
+          callbacks.onSwitch?.(
+            keyItem.providerName,
+            nextKey.providerName,
+            nextModel,
+            'আউটপুট লিমিট পূর্ণ হওয়ায় পরের মডেলে কন্টিনিউ'
+          );
+          break;
+        }
+      }
+
+      if (stepResult.interruptedBy === 'error') {
+        errors.push(`${keyItem.providerName} (${modelToUse}): ${stepResult.errorMessage}`);
+        // যদি ৪০০ (মডেল সাপোর্ট না করা) হয় তবে ওই একই কী-এর পরের মডেল ট্রাই করবে
+        if (stepResult.errorStatus === 400) {
+          continue;
+        }
+        if (
+          stepResult.errorStatus === 429 ||
+          stepResult.errorStatus === 402 ||
+          stepResult.errorStatus === 403
+        ) {
+          failedKeyIds.push(keyItem.id);
+          break; // এই কী-এর লিমিট শেষ, তাই পরের কী-তে যাবে
+        }
       }
     }
 
-    if (combinedReply.trim().length > 0) {
+    if (combinedReply.trim().length > 0 && i === filteredKeys.length - 1) {
       return {
         reply: combinedReply,
         usage: totalUsage,
         usedKeyId: lastUsedKey.id,
         usedProvider: lastUsedKey.providerName,
-        usedModel: lastUsedModel || modelToUse,
+        usedModel: lastUsedModel,
         switched: didSwitchMidStream || lastUsedKey.id !== filteredKeys[0].id,
         sleptKeyIds,
         failedKeyIds,
