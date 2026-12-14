@@ -18,6 +18,7 @@ import {
   Film,
   Zap,
   Square,
+  Gauge,
 } from 'lucide-react';
 import { ApiKeyRecord, AppSettings, ChatMessage, MediaAttachment } from '../types';
 import { prepareMediaForChat } from '../utils/mediaUploader';
@@ -102,7 +103,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
-  // লাইভ স্ট্রিমিং ও মাঝপথে মডেল সুইচ স্টেট
   const [pendingUserMsg, setPendingUserMsg] = useState<ChatMessage | null>(null);
   const [streamingText, setStreamingText] = useState<string>('');
   const [streamingMeta, setStreamingMeta] = useState<{ provider: string; model: string } | null>(
@@ -117,7 +117,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, sending, streamingText]);
+  }, [messages, sending, streamingText, pendingUserMsg]);
 
   const now = Date.now();
   const activeAwakeKeys = apiKeys.filter(
@@ -162,30 +162,32 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const handleSend = async (e?: React.FormEvent, overridePrompt?: string) => {
     if (e) e.preventDefault();
+    if (sending || uploadingMedia) return;
+
     const promptText = (overridePrompt !== undefined ? overridePrompt : input).trim();
-    if ((!promptText && !attachment) || sending || uploadingMedia) return;
+    if (!promptText && !attachment) return;
 
     if (apiKeys.filter((k) => k.isActive).length === 0) {
       setErrorBanner('চ্যাট শুরু করার আগে API ড্যাশবোর্ডে গিয়ে অন্তত একটি ফ্রি API Key যুক্ত করুন।');
       return;
     }
 
+    const currentAttachment = attachment;
+    const finalUserText =
+      promptText || (currentAttachment ? `ফাইলটি বিশ্লেষণ করো: ${currentAttachment.name}` : '');
+
+    setInput('');
+    setAttachment(null);
     setErrorBanner(null);
     setLiveSwitchNotice(null);
     setSending(true);
     setStreamingText('');
     setStreamingMeta(null);
 
-    const currentAttachment = attachment;
-    if (overridePrompt === undefined) setInput('');
-    setAttachment(null);
-
     const userMessage: ChatMessage = {
       id: `msg_${Date.now()}_u`,
       role: 'user',
-      content:
-        promptText ||
-        (currentAttachment ? `ফাইলটি বিশ্লেষণ করো: ${currentAttachment.name}` : ''),
+      content: finalUserText,
       timestamp: Date.now(),
       ...(currentAttachment
         ? {
@@ -200,6 +202,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setPendingUserMsg(userMessage);
     const controller = new AbortController();
     abortControllerRef.current = controller;
+
+    // Fast Mode অন থাকলে ১২ সেকেন্ড, নরমাল মোডে ২৫ সেকেন্ড টাইমআউট
+    const timeoutLimit = settings.fastMode ? 12000 : 25000;
+    let hasReceivedFirstChunk = false;
+    const connectionWatchdog = setTimeout(() => {
+      if (!hasReceivedFirstChunk) {
+        controller.abort();
+      }
+    }, timeoutLimit);
 
     let latestStreamedText = '';
     let latestProvider = '';
@@ -221,7 +232,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         );
       }
 
-      const apiMessages = [...messages.slice(-10), userMessage].map((m, idx, arr) => {
+      // Fast Mode অন থাকলে আল্ট্রা-ফাস্ট প্রোভাইডার (Groq, Cerebras, Gemini Flash Lite) আগে সাজানো
+      const finalOrderedKeys =
+        settings.fastMode && !requireMedia
+          ? [...orderedKeys].sort((a, b) => {
+              const speedRank = (p: string) => {
+                if (p === 'groq' || p === 'cerebras') return 3;
+                if (p === 'gemini' || p === 'sambanova') return 2;
+                return 1;
+              };
+              return speedRank(b.providerId) - speedRank(a.providerId);
+            })
+          : orderedKeys;
+
+      // Fast Mode-এ শেষ ৬টি মেসেজ কনটেক্সট যাবে যাতে রিকোয়েস্ট আরও দ্রুত প্রসেস হয়
+      const contextSlice = settings.fastMode ? -6 : -10;
+      const apiMessages = [...messages.slice(contextSlice), userMessage].map((m, idx, arr) => {
         const isLast = idx === arr.length - 1;
         return {
           role: m.role,
@@ -240,7 +266,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
       const data = await streamChatWithAutoSwitch({
         messages: apiMessages,
-        candidateKeys: orderedKeys.map((k) => ({
+        candidateKeys: finalOrderedKeys.map((k) => ({
           id: k.id,
           apiKey: k.apiKey,
           providerId: k.providerId,
@@ -257,6 +283,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         callbacks: {
           signal: controller.signal,
           onChunk: (fullText, provider, model) => {
+            hasReceivedFirstChunk = true;
+            clearTimeout(connectionWatchdog);
             latestStreamedText = fullText;
             latestProvider = provider;
             latestModel = model;
@@ -268,6 +296,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           },
         },
       });
+
+      clearTimeout(connectionWatchdog);
 
       const assistantMessage: ChatMessage = {
         id: `msg_${Date.now()}_a`,
@@ -299,8 +329,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         data.failedKeyIds || []
       );
     } catch (err: any) {
+      clearTimeout(connectionWatchdog);
       if (err.name === 'AbortError') {
-        // ইউজার Stop বাটন চাপলে ততক্ষণ পর্যন্ত লেখা অংশ সেভ করে রাখা
         if (latestStreamedText.trim().length > 0) {
           const stoppedAssistantMsg: ChatMessage = {
             id: `msg_${Date.now()}_a`,
@@ -319,18 +349,27 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             userMessage,
             stoppedAssistantMsg,
             fallbackKeyId,
-            { promptTokens: 0, completionTokens: 0, totalTokens: Math.ceil(latestStreamedText.length / 4) },
+            {
+              promptTokens: 0,
+              completionTokens: 0,
+              totalTokens: Math.ceil(latestStreamedText.length / 4),
+            },
             false,
             null,
             []
           );
+        } else if (!hasReceivedFirstChunk) {
+          setErrorBanner(
+            'রেসপন্স ধীর হওয়ায় Fast Mode রিকোয়েস্টটি থামিয়েছে। আবার সেন্ড করুন বা ড্যাশবোর্ডে আরও API Key যুক্ত করুন।'
+          );
+          setInput(promptText);
         }
       } else {
         if (err.failedKeyIds?.length > 0) {
           await onMarkKeysCooldown(err.failedKeyIds);
         }
         setErrorBanner(err.message || 'সমস্যা হয়েছে, আবার চেষ্টা করুন।');
-        if (overridePrompt === undefined) setInput(promptText);
+        setInput(promptText);
       }
       setPendingUserMsg(null);
       setStreamingText('');
@@ -345,14 +384,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden bg-[#0d0e11]">
-      {/* টপ মডেল সিলেক্টর বার */}
+      {/* টপ মডেল সিলেক্টর ও Fast Mode বার */}
       <div className="h-13 sm:h-14 border-b border-[#222630] px-3 sm:px-5 flex items-center justify-between bg-[#12141a] shrink-0 gap-2">
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          <span className="text-xs font-medium text-gray-400 hidden sm:inline shrink-0">মডেল:</span>
           <select
             value={settings.selectedModel}
             onChange={(e) => onUpdateSettings({ selectedModel: e.target.value })}
-            className="bg-[#1a1d24] border border-[#2e323d] text-white text-xs sm:text-sm rounded-xl px-2.5 sm:px-3 py-1.5 focus:outline-none focus:border-cyan-500 w-full max-w-[240px] sm:max-w-xs truncate"
+            className="bg-[#1a1d24] border border-[#2e323d] text-white text-xs sm:text-sm rounded-xl px-2.5 sm:px-3 py-1.5 focus:outline-none focus:border-cyan-500 w-full max-w-[210px] sm:max-w-xs truncate"
           >
             <option value="auto">⚡ TRICK A4IF Auto Smart Router</option>
             {allAvailableModels.map((modelName) => (
@@ -361,6 +399,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               </option>
             ))}
           </select>
+
+          {/* Fast Mode টগল বাটন */}
+          <button
+            type="button"
+            onClick={() => onUpdateSettings({ fastMode: !settings.fastMode })}
+            title="Fast Mode: আল্ট্রা-ফাস্ট মডেল ও কুইক রেসপন্স মোড"
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1 border transition shrink-0 ${
+              settings.fastMode
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-[#1a1d24] border-[#2e323d] text-gray-400 hover:text-white'
+            }`}
+          >
+            <Gauge className="w-3.5 h-3.5" />
+            <span>{settings.fastMode ? 'Fast: ON' : 'Fast: OFF'}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-2 text-[11px] sm:text-xs text-gray-400 shrink-0">
@@ -393,13 +446,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               </div>
               <div>
                 <span className="text-[11px] uppercase tracking-widest text-cyan-400 font-semibold">
-                  TRICK A4IF OFFICIAL AI ENGINE
+                  TRICK A4IF FAST AI ENGINE
                 </span>
                 <h1 className="text-2xl sm:text-3xl font-bold text-white mt-1">
                   স্বাগতম <span className="text-cyan-400">TRICK A4IF</span> স্টুডিওতে
                 </h1>
                 <p className="text-xs sm:text-sm text-gray-400 max-w-md mx-auto mt-2">
-                  লাইভ স্ট্রিমিং ও মিড-স্ট্রিম হ্যান্ডওভার—দীর্ঘ কোডিংয়ের মাঝপথে লিমিট বা স্লিপ টাইম হলেও পরের মডেল বাকি লেখা শেষ করবে।
+                  জিরো-ল্যাটেন্সি ফাস্ট লোডিং, লাইভ স্ট্রিমিং এবং মিড-স্ট্রিম অটো-সুইচ ইঞ্জিন।
                 </p>
               </div>
 
@@ -544,7 +597,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 </div>
               ))}
 
-              {/* লাইভ স্ট্রিমিং বাবল (লেখা চলাকালীন স্ক্রিনে টাইপ হতে থাকবে) */}
+              {/* লাইভ স্ট্রিমিং বাবল */}
               {sending && (
                 <div className="flex gap-2.5 sm:gap-3.5 justify-start">
                   <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center shrink-0 mt-1">
@@ -581,7 +634,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     ) : (
                       <div className="flex items-center gap-2 text-cyan-400">
                         <RefreshCw className="w-4 h-4 animate-spin" />
-                        <span>TRICK A4IF AI সংযোগ স্থাপন করছে...</span>
+                        <span>
+                          {settings.fastMode
+                            ? '⚡ Fast Mode সংযোগ হচ্ছে...'
+                            : 'TRICK A4IF AI সংযোগ স্থাপন করছে...'}
+                        </span>
                       </div>
                     )}
                   </div>
