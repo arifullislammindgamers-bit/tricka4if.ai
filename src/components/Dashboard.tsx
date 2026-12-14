@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { ApiKeyRecord, AppSettings } from '../types';
 import { FREE_AI_PROVIDERS } from '../data/freeProviders';
+import { detectApiKeyClient } from '../utils/aiRouter';
 
 interface DashboardProps {
   apiKeys: ApiKeyRecord[];
@@ -56,17 +57,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     setStatusMsg(null);
 
     try {
-      const res = await fetch('/api/detect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apiKey: trimmed }),
-      });
-
-      const data = await res.json();
-
-      if (!res.ok || !data.valid) {
-        throw new Error(data.error || 'API Key শনাক্ত করা যায়নি।');
-      }
+      const data = await detectApiKeyClient(trimmed);
 
       const now = Date.now();
       const newRecord: ApiKeyRecord = {
@@ -171,7 +162,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           আনলিমিটেড ফ্রি API Key যুক্ত করুন (Auto-Detect)
         </h2>
         <p className="text-sm text-gray-400 mb-4">
-          যেকোনো ফ্রি AI সাইটের API Key পেস্ট করুন। ব্যাকএন্ড অটোমেটিক প্রোভাইডার চিনে সব মডেল ড্যাশবোর্ডে যোগ করবে।
+          যেকোনো ফ্রি AI সাইটের API Key পেস্ট করুন। সিস্টেম অটোমেটিক প্রোভাইডার চিনে সব মডেল ড্যাশবোর্ডে যোগ করবে।
         </p>
 
         <form onSubmit={handleDetectAndSave} className="grid grid-cols-1 md:grid-cols-12 gap-3">
