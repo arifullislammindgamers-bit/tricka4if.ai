@@ -18,6 +18,7 @@ import {
 import { ApiKeyRecord, AppSettings, ChatMessage, MediaAttachment } from '../types';
 import { prepareMediaForChat } from '../utils/mediaUploader';
 import { getOrderedCandidateKeys } from '../utils/rotationManager';
+import { routeChatClient } from '../utils/aiRouter';
 
 interface ChatAreaProps {
   messages: ChatMessage[];
@@ -189,31 +190,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         };
       });
 
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: apiMessages,
-          candidateKeys: orderedKeys.map((k) => ({
-            id: k.id,
-            apiKey: k.apiKey,
-            providerId: k.providerId,
-            providerName: k.providerName,
-            models: k.models,
-            supportsMedia: k.supportsMedia,
-          })),
-          preferredModel: settings.selectedModel === 'auto' ? undefined : settings.selectedModel,
-        }),
+      const data = await routeChatClient({
+        messages: apiMessages,
+        candidateKeys: orderedKeys.map((k) => ({
+          id: k.id,
+          apiKey: k.apiKey,
+          providerId: k.providerId,
+          providerName: k.providerName,
+          models: k.models,
+          supportsMedia: k.supportsMedia,
+        })),
+        preferredModel: settings.selectedModel === 'auto' ? undefined : settings.selectedModel,
       });
-
-      const data = await res.json();
-
-      if (!res.ok) {
-        if (data.failedKeyIds?.length > 0) {
-          await onMarkKeysCooldown(data.failedKeyIds);
-        }
-        throw new Error(data.error || 'AI থেকে উত্তর পাওয়া যায়নি।');
-      }
 
       const assistantMessage: ChatMessage = {
         id: `msg_${Date.now()}_a`,
@@ -237,6 +225,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         data.failedKeyIds || []
       );
     } catch (err: any) {
+      if (err.failedKeyIds?.length > 0) {
+        await onMarkKeysCooldown(err.failedKeyIds);
+      }
       setErrorBanner(err.message || 'সমস্যা হয়েছে, আবার চেষ্টা করুন।');
       setInput(currentInput);
     } finally {
@@ -246,7 +237,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
-      {/* টপ মডেল সিলেক্টর বার */}
       <div className="h-14 border-b border-[#28292c] px-4 flex items-center justify-between bg-[#131314] shrink-0">
         <div className="flex items-center gap-3">
           <span className="text-sm font-medium text-gray-300 hidden sm:inline">মডেল:</span>
@@ -276,7 +266,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       </div>
 
-      {/* মেসেজ লিস্ট এরিয়া */}
       <div className="flex-1 overflow-y-auto px-4 py-6">
         <div className="max-w-3xl mx-auto space-y-6">
           {messages.length === 0 ? (
@@ -376,7 +365,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       </div>
 
-      {/* এরর ব্যানার */}
       {errorBanner && (
         <div className="max-w-3xl mx-auto w-full px-4 mb-2">
           <div className="bg-red-500/15 border border-red-500/30 text-red-300 text-xs rounded-xl px-4 py-2.5 flex items-center justify-between gap-2">
@@ -391,7 +379,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       )}
 
-      {/* ইনপুট বক্স ও ফাইল/ভিডিও আপলোডার */}
       <div className="p-4 bg-[#131314] shrink-0">
         <div className="max-w-3xl mx-auto">
           {uploadingMedia && (
