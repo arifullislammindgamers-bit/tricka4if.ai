@@ -44,7 +44,7 @@ export async function prepareMediaForChat(
 
   if (!geminiApiKey) {
     throw new Error(
-      'ভিডিও বা বড় ফাইল আপলোড করতে ড্যাশবোর্ডে অন্তত একটি ফ্রি Google Gemini API Key যুক্ত থাকতে হবে।'
+      'ভিডিও বা বড় ফাইল আপলোড করতে ড্যাশবোর্ডে অন্তত একটি সক্রিয় AI Studio (Media Engine) API Key যুক্ত থাকতে হবে।'
     );
   }
 
@@ -68,12 +68,12 @@ export async function prepareMediaForChat(
   );
 
   if (!startRes.ok) {
-    throw new Error('Gemini File Server-এ আপলোড শুরু করা যায়নি।');
+    throw new Error('মিডিয়া সার্ভারে ফাইল আপলোড শুরু করা যায়নি।');
   }
 
   const uploadUrl = startRes.headers.get('x-goog-upload-url');
   if (!uploadUrl) {
-    throw new Error('আপলোড URL পাওয়া যায়নি।');
+    throw new Error('আপলোড লিংক পাওয়া যায়নি।');
   }
 
   const uploadRes = await fetch(uploadUrl, {
@@ -87,14 +87,14 @@ export async function prepareMediaForChat(
   });
 
   if (!uploadRes.ok) {
-    throw new Error('ভিডিও বা ফাইল আপলোড ব্যর্থ হয়েছে।');
+    throw new Error('ভিডিও বা ফাইল আপলোড ব্যর্থ হয়েছে।');
   }
 
   const uploadData = await uploadRes.json();
   const fileUri = uploadData.file?.uri;
   const fileName = uploadData.file?.name;
 
-  // ভিডিও, অডিও বা বড় PDF প্রসেস হয়ে ACTIVE হওয়া পর্যন্ত অপেক্ষা
+  // ভিডিও, অডিও বা বড় PDF প্রসেস হয়ে ACTIVE হওয়া পর্যন্ত অপেক্ষা
   if (fileName) {
     for (let i = 0; i < 20; i++) {
       const checkRes = await fetch(
@@ -104,7 +104,7 @@ export async function prepareMediaForChat(
       );
       const checkData = await checkRes.json();
       if (checkData.state === 'ACTIVE') break;
-      if (checkData.state === 'FAILED') throw new Error('Google ফাইলটি প্রসেস করতে পারেনি।');
+      if (checkData.state === 'FAILED') throw new Error('সার্ভার ফাইলটি প্রসেস করতে পারেনি।');
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
