@@ -5,7 +5,7 @@ import {
   Paperclip,
   Video,
   X,
-  Sparkles,
+  Terminal,
   Bot,
   User,
   RefreshCw,
@@ -14,11 +14,15 @@ import {
   ArrowRightLeft,
   Copy,
   Check,
+  Code2,
+  Film,
+  Zap,
+  Square,
 } from 'lucide-react';
 import { ApiKeyRecord, AppSettings, ChatMessage, MediaAttachment } from '../types';
 import { prepareMediaForChat } from '../utils/mediaUploader';
 import { getOrderedCandidateKeys } from '../utils/rotationManager';
-import { routeChatClient } from '../utils/aiRouter';
+import { streamChatWithAutoSwitch } from '../utils/aiRouter';
 
 interface ChatAreaProps {
   messages: ChatMessage[];
@@ -32,6 +36,7 @@ interface ChatAreaProps {
     usedKeyId: string,
     usage: { promptTokens: number; completionTokens: number; totalTokens: number },
     didRotateByTime: boolean,
+    sleptKeyId: string | null,
     failedKeyIds: string[]
   ) => Promise<void>;
 }
@@ -52,23 +57,27 @@ const CodeBlock: React.FC<{ children: React.ReactNode; className?: string }> = (
 
   if (!className && !codeText.includes('\n')) {
     return (
-      <code className="bg-[#2a2b2e] text-blue-300 px-1.5 py-0.5 rounded font-mono text-xs">
+      <code className="bg-[#222630] text-cyan-300 px-1.5 py-0.5 rounded font-mono text-xs">
         {children}
       </code>
     );
   }
 
   return (
-    <div className="my-3 rounded-xl overflow-hidden border border-[#333537] bg-[#131314]">
-      <div className="flex items-center justify-between px-3 py-1.5 bg-[#1e1f20] border-b border-[#2e2f32] text-xs text-gray-400">
-        <span className="font-mono uppercase">{language}</span>
+    <div className="my-3 rounded-xl overflow-hidden border border-[#2e323d] bg-[#0d0e11]">
+      <div className="flex items-center justify-between px-3 py-2 bg-[#16181d] border-b border-[#262932] text-xs text-gray-400">
+        <span className="font-mono uppercase text-[11px]">{language}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="flex items-center gap-1 text-gray-300 hover:text-white transition"
+          className="flex items-center gap-1 text-gray-300 hover:text-cyan-300 transition py-0.5 px-2 rounded bg-[#222630]"
         >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copied ? 'কপি হয়েছে' : 'Copy'}</span>
+          {copied ? (
+            <Check className="w-3.5 h-3.5 text-emerald-400" />
+          ) : (
+            <Copy className="w-3.5 h-3.5" />
+          )}
+          <span>{copied ? 'কপি হয়েছে' : 'Copy Code'}</span>
         </button>
       </div>
       <pre className="p-3.5 overflow-x-auto text-xs font-mono text-gray-200 leading-relaxed">
@@ -91,17 +100,46 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [sending, setSending] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
+  // লাইভ স্ট্রিমিং ও মাঝপথে মডেল সুইচ স্টেট
+  const [pendingUserMsg, setPendingUserMsg] = useState<ChatMessage | null>(null);
+  const [streamingText, setStreamingText] = useState<string>('');
+  const [streamingMeta, setStreamingMeta] = useState<{ provider: string; model: string } | null>(
+    null
+  );
+  const [liveSwitchNotice, setLiveSwitchNotice] = useState<string | null>(null);
+
+  const abortControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, sending]);
+  }, [messages, sending, streamingText]);
 
-  const activeKeys = apiKeys.filter((k) => k.isActive);
-  const allAvailableModels = Array.from(new Set(activeKeys.flatMap((k) => k.models)));
+  const now = Date.now();
+  const activeAwakeKeys = apiKeys.filter(
+    (k) => k.isActive && (!k.cooldownUntil || k.cooldownUntil <= now)
+  );
+  const sleepingCount = apiKeys.filter(
+    (k) => k.isActive && k.cooldownUntil && k.cooldownUntil > now
+  ).length;
+  const allAvailableModels = Array.from(new Set(activeAwakeKeys.flatMap((k) => k.models)));
+
+  const handleCopyFullMessage = (id: string, text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedMsgId(id);
+    setTimeout(() => setCopiedMsgId(null), 2000);
+  };
+
+  const handleStopGenerating = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  };
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -111,7 +149,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setErrorBanner(null);
 
     try {
-      const geminiKeyObj = activeKeys.find((k) => k.providerId === 'gemini');
+      const geminiKeyObj = activeAwakeKeys.find((k) => k.providerId === 'gemini');
       const prepared = await prepareMediaForChat(file, geminiKeyObj?.apiKey);
       setAttachment(prepared);
     } catch (err: any) {
@@ -122,29 +160,31 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
-  const handleSend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if ((!input.trim() && !attachment) || sending || uploadingMedia) return;
+  const handleSend = async (e?: React.FormEvent, overridePrompt?: string) => {
+    if (e) e.preventDefault();
+    const promptText = (overridePrompt !== undefined ? overridePrompt : input).trim();
+    if ((!promptText && !attachment) || sending || uploadingMedia) return;
 
-    if (activeKeys.length === 0) {
-      setErrorBanner('চ্যাট শুরু করার আগে ড্যাশবোর্ডে গিয়ে অন্তত একটি ফ্রি API Key যুক্ত করুন।');
+    if (apiKeys.filter((k) => k.isActive).length === 0) {
+      setErrorBanner('চ্যাট শুরু করার আগে API ড্যাশবোর্ডে গিয়ে অন্তত একটি ফ্রি API Key যুক্ত করুন।');
       return;
     }
 
     setErrorBanner(null);
+    setLiveSwitchNotice(null);
     setSending(true);
+    setStreamingText('');
+    setStreamingMeta(null);
 
-    const currentInput = input.trim();
     const currentAttachment = attachment;
-
-    setInput('');
+    if (overridePrompt === undefined) setInput('');
     setAttachment(null);
 
     const userMessage: ChatMessage = {
       id: `msg_${Date.now()}_u`,
       role: 'user',
       content:
-        currentInput ||
+        promptText ||
         (currentAttachment ? `ফাইলটি বিশ্লেষণ করো: ${currentAttachment.name}` : ''),
       timestamp: Date.now(),
       ...(currentAttachment
@@ -157,9 +197,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         : {}),
     };
 
+    setPendingUserMsg(userMessage);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    let latestStreamedText = '';
+    let latestProvider = '';
+    let latestModel = '';
+
     try {
       const requireMedia = Boolean(currentAttachment);
-      const { orderedKeys, didRotateByTime } = getOrderedCandidateKeys(
+      const { orderedKeys, didRotateByTime, sleptKeyId } = getOrderedCandidateKeys(
         apiKeys,
         settings,
         requireMedia
@@ -168,8 +216,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       if (orderedKeys.length === 0) {
         throw new Error(
           requireMedia
-            ? 'ভিডিও বা ফাইল বিশ্লেষণের জন্য ড্যাশবোর্ডে সক্রিয় Google Gemini API Key প্রয়োজন।'
-            : 'কোনো সক্রিয় API Key পাওয়া যায়নি (সবগুলো হয়তো সাময়িক Cooldown-এ আছে)।'
+            ? 'ভিডিও বা ফাইল বিশ্লেষণের জন্য ড্যাশবোর্ডে সক্রিয় ও Awake থাকা Gemini API Key প্রয়োজন।'
+            : 'সবগুলো API Key বর্তমানে Auto-Sleep মোডে আছে। ড্যাশবোর্ড থেকে যেকোনো একটি Wake করুন।'
         );
       }
 
@@ -190,7 +238,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         };
       });
 
-      const data = await routeChatClient({
+      const data = await streamChatWithAutoSwitch({
         messages: apiMessages,
         candidateKeys: orderedKeys.map((k) => ({
           id: k.id,
@@ -199,8 +247,26 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           providerName: k.providerName,
           models: k.models,
           supportsMedia: k.supportsMedia,
+          lastRotatedAt: k.lastRotatedAt,
+          addedAt: k.addedAt,
         })),
         preferredModel: settings.selectedModel === 'auto' ? undefined : settings.selectedModel,
+        systemPrompt: settings.systemPrompt,
+        autoRotationEnabled: settings.autoRotation1Hr,
+        runDurationMinutes: settings.runDurationMinutes || 90,
+        callbacks: {
+          signal: controller.signal,
+          onChunk: (fullText, provider, model) => {
+            latestStreamedText = fullText;
+            latestProvider = provider;
+            latestModel = model;
+            setStreamingText(fullText);
+            setStreamingMeta({ provider, model });
+          },
+          onSwitch: (fromProv, toProv, toMod, reason) => {
+            setLiveSwitchNotice(`⚡ মাঝপথে সুইচ (${reason}): ${fromProv} ➔ ${toProv} (${toMod})`);
+          },
+        },
       });
 
       const assistantMessage: ChatMessage = {
@@ -216,36 +282,79 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         },
       };
 
+      const primarySleptId =
+        sleptKeyId || (data.sleptKeyIds && data.sleptKeyIds.length > 0 ? data.sleptKeyIds[0] : null);
+
+      setPendingUserMsg(null);
+      setStreamingText('');
+      setStreamingMeta(null);
+
       await onSendMessageComplete(
         userMessage,
         assistantMessage,
         data.usedKeyId,
         data.usage || { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-        didRotateByTime,
+        didRotateByTime || Boolean(data.sleptKeyIds?.length),
+        primarySleptId,
         data.failedKeyIds || []
       );
     } catch (err: any) {
-      if (err.failedKeyIds?.length > 0) {
-        await onMarkKeysCooldown(err.failedKeyIds);
+      if (err.name === 'AbortError') {
+        // ইউজার Stop বাটন চাপলে ততক্ষণ পর্যন্ত লেখা অংশ সেভ করে রাখা
+        if (latestStreamedText.trim().length > 0) {
+          const stoppedAssistantMsg: ChatMessage = {
+            id: `msg_${Date.now()}_a`,
+            role: 'assistant',
+            content: latestStreamedText + '\n\n*(জেনারেশন থামানো হয়েছে)*',
+            timestamp: Date.now(),
+            meta: {
+              provider: latestProvider || 'TRICK A4IF',
+              model: latestModel || 'stream',
+              tokens: Math.ceil(latestStreamedText.length / 4),
+              autoSwitched: false,
+            },
+          };
+          const fallbackKeyId = activeAwakeKeys[0]?.id || apiKeys[0]?.id || '';
+          await onSendMessageComplete(
+            userMessage,
+            stoppedAssistantMsg,
+            fallbackKeyId,
+            { promptTokens: 0, completionTokens: 0, totalTokens: Math.ceil(latestStreamedText.length / 4) },
+            false,
+            null,
+            []
+          );
+        }
+      } else {
+        if (err.failedKeyIds?.length > 0) {
+          await onMarkKeysCooldown(err.failedKeyIds);
+        }
+        setErrorBanner(err.message || 'সমস্যা হয়েছে, আবার চেষ্টা করুন।');
+        if (overridePrompt === undefined) setInput(promptText);
       }
-      setErrorBanner(err.message || 'সমস্যা হয়েছে, আবার চেষ্টা করুন।');
-      setInput(currentInput);
+      setPendingUserMsg(null);
+      setStreamingText('');
+      setStreamingMeta(null);
     } finally {
       setSending(false);
+      abortControllerRef.current = null;
     }
   };
 
+  const displayMessages = pendingUserMsg ? [...messages, pendingUserMsg] : messages;
+
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden">
-      <div className="h-14 border-b border-[#28292c] px-4 flex items-center justify-between bg-[#131314] shrink-0">
-        <div className="flex items-center gap-3">
-          <span className="text-sm font-medium text-gray-300 hidden sm:inline">মডেল:</span>
+    <div className="flex-1 flex flex-col h-full overflow-hidden bg-[#0d0e11]">
+      {/* টপ মডেল সিলেক্টর বার */}
+      <div className="h-13 sm:h-14 border-b border-[#222630] px-3 sm:px-5 flex items-center justify-between bg-[#12141a] shrink-0 gap-2">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <span className="text-xs font-medium text-gray-400 hidden sm:inline shrink-0">মডেল:</span>
           <select
             value={settings.selectedModel}
             onChange={(e) => onUpdateSettings({ selectedModel: e.target.value })}
-            className="bg-[#1e1f20] border border-[#333537] text-white text-xs sm:text-sm rounded-xl px-3 py-1.5 focus:outline-none focus:border-blue-500 max-w-[230px] sm:max-w-xs"
+            className="bg-[#1a1d24] border border-[#2e323d] text-white text-xs sm:text-sm rounded-xl px-2.5 sm:px-3 py-1.5 focus:outline-none focus:border-cyan-500 w-full max-w-[240px] sm:max-w-xs truncate"
           >
-            <option value="auto">✨ Auto Smart Router (সর্বোত্তম ফ্রি মডেল)</option>
+            <option value="auto">⚡ TRICK A4IF Auto Smart Router</option>
             {allAvailableModels.map((modelName) => (
               <option key={modelName} value={modelName}>
                 {modelName}
@@ -254,111 +363,231 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </select>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-gray-400">
+        <div className="flex items-center gap-2 text-[11px] sm:text-xs text-gray-400 shrink-0">
           <span
             className={`inline-block w-2 h-2 rounded-full ${
-              settings.autoRotation1Hr ? 'bg-emerald-400 animate-pulse' : 'bg-blue-400'
+              activeAwakeKeys.length > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
             }`}
           />
           <span className="hidden md:inline">
-            {settings.autoRotation1Hr ? '১-ঘণ্টা অটো-রোটেশন চালু' : 'লিমিট অটো-সুইচ চালু'}
+            Awake: {activeAwakeKeys.length} | Sleep: {sleepingCount}
           </span>
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-4 py-6">
-        <div className="max-w-3xl mx-auto space-y-6">
-          {messages.length === 0 ? (
-            <div className="text-center py-16 space-y-4">
-              <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-600 to-purple-600 mx-auto flex items-center justify-center shadow-lg">
-                <Sparkles className="w-7 h-7 text-white" />
+      {/* লাইভ মিড-স্ট্রিম সুইচ নোটিফিকেশন ব্যানার */}
+      {liveSwitchNotice && (
+        <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-1.5 text-center text-xs text-amber-300 flex items-center justify-center gap-2">
+          <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+          <span>{liveSwitchNotice}</span>
+        </div>
+      )}
+
+      {/* মেসেজ লিস্ট এরিয়া */}
+      <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-5">
+        <div className="max-w-3xl mx-auto space-y-5">
+          {displayMessages.length === 0 && !sending ? (
+            <div className="text-center py-10 sm:py-16 space-y-5 px-2">
+              <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-cyan-500/20 to-blue-600/20 border border-cyan-400/30 mx-auto flex items-center justify-center shadow-lg">
+                <Terminal className="w-8 h-8 text-cyan-400" />
               </div>
-              <h1 className="text-2xl sm:text-3xl font-semibold bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 bg-clip-text text-transparent">
-                আপনার পার্সোনাল Gemini AI স্টুডিও
-              </h1>
-              <p className="text-sm text-gray-400 max-w-md mx-auto">
-                যেকোনো প্রশ্ন করুন, কোড লিখুন, অথবা নিচের বাটন থেকে ফাইল ও ভিডিও আপলোড করে বিশ্লেষণ করুন।
-              </p>
+              <div>
+                <span className="text-[11px] uppercase tracking-widest text-cyan-400 font-semibold">
+                  TRICK A4IF OFFICIAL AI ENGINE
+                </span>
+                <h1 className="text-2xl sm:text-3xl font-bold text-white mt-1">
+                  স্বাগতম <span className="text-cyan-400">TRICK A4IF</span> স্টুডিওতে
+                </h1>
+                <p className="text-xs sm:text-sm text-gray-400 max-w-md mx-auto mt-2">
+                  লাইভ স্ট্রিমিং ও মিড-স্ট্রিম হ্যান্ডওভার—দীর্ঘ কোডিংয়ের মাঝপথে লিমিট বা স্লিপ টাইম হলেও পরের মডেল বাকি লেখা শেষ করবে।
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-2xl mx-auto pt-2 text-left">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleSend(
+                      undefined,
+                      'একটি আধুনিক রেসপন্সিভ ল্যান্ডিং পেজের সম্পূর্ণ HTML এবং Tailwind CSS কোড লিখে দাও।'
+                    )
+                  }
+                  className="p-3.5 rounded-2xl bg-[#16181d] hover:bg-[#1d2027] border border-[#262932] transition space-y-1.5"
+                >
+                  <Code2 className="w-4 h-4 text-cyan-400" />
+                  <div className="text-xs font-semibold text-white">ফুল কোড লিখুন</div>
+                  <div className="text-[11px] text-gray-400">
+                    রেসপন্সিভ ওয়েব পেজ বা স্ক্রিপ্ট তৈরি করুন
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => videoInputRef.current?.click()}
+                  className="p-3.5 rounded-2xl bg-[#16181d] hover:bg-[#1d2027] border border-[#262932] transition space-y-1.5"
+                >
+                  <Film className="w-4 h-4 text-purple-400" />
+                  <div className="text-xs font-semibold text-white">ভিডিও ও ফাইল অ্যানালাইসিস</div>
+                  <div className="text-[11px] text-gray-400">
+                    যেকোনো ভিডিও বা কোড ফাইল আপলোড করুন
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleSend(
+                      undefined,
+                      'আমাকে ইউটিউব ও ফেসবুকের জন্য ৫টি ভাইরাল টেক ভিডিও আইডিয়া ও স্ক্রিপ্ট দাও।'
+                    )
+                  }
+                  className="p-3.5 rounded-2xl bg-[#16181d] hover:bg-[#1d2027] border border-[#262932] transition space-y-1.5"
+                >
+                  <Zap className="w-4 h-4 text-amber-400" />
+                  <div className="text-xs font-semibold text-white">কনটেন্ট ও স্ক্রিপ্ট</div>
+                  <div className="text-[11px] text-gray-400">
+                    TRICK A4IF চ্যানেলের জন্য স্ক্রিপ্ট লিখুন
+                  </div>
+                </button>
+              </div>
             </div>
           ) : (
-            messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`flex gap-3.5 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-              >
-                {msg.role === 'assistant' && (
-                  <div className="w-8 h-8 rounded-full bg-blue-600/20 border border-blue-500/30 flex items-center justify-center shrink-0 mt-1">
-                    <Bot className="w-4 h-4 text-blue-400" />
-                  </div>
-                )}
-
+            <>
+              {displayMessages.map((msg) => (
                 <div
-                  className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
-                    msg.role === 'user'
-                      ? 'bg-[#282a2d] text-white'
-                      : 'bg-[#1e1f20] border border-[#2e2f32] text-[#e3e3e3]'
+                  key={msg.id}
+                  className={`flex gap-2.5 sm:gap-3.5 ${
+                    msg.role === 'user' ? 'justify-end' : 'justify-start'
                   }`}
                 >
-                  {msg.attachment && (
-                    <div className="mb-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#131314] border border-[#333537] text-xs text-blue-300">
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>{msg.attachment.name}</span>
+                  {msg.role === 'assistant' && (
+                    <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center shrink-0 mt-1">
+                      <Bot className="w-4 h-4 text-cyan-400" />
                     </div>
                   )}
 
-                  {msg.role === 'user' ? (
-                    <p className="whitespace-pre-wrap">{msg.content}</p>
-                  ) : (
-                    <div className="space-y-2 break-words">
-                      <ReactMarkdown
-                        components={{
-                          code: ({ className, children }) => (
-                            <CodeBlock className={className}>{children}</CodeBlock>
-                          ),
-                          p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
-                          ul: ({ children }) => (
-                            <ul className="list-disc pl-5 space-y-1 my-2">{children}</ul>
-                          ),
-                          ol: ({ children }) => (
-                            <ol className="list-decimal pl-5 space-y-1 my-2">{children}</ol>
-                          ),
-                        }}
-                      >
-                        {msg.content}
-                      </ReactMarkdown>
-                    </div>
-                  )}
+                  <div
+                    className={`max-w-[90%] sm:max-w-[85%] rounded-2xl px-3.5 sm:px-4 py-3 text-xs sm:text-sm leading-relaxed ${
+                      msg.role === 'user'
+                        ? 'bg-[#1e2430] border border-cyan-500/20 text-white'
+                        : 'bg-[#16181d] border border-[#262932] text-[#e3e3e3]'
+                    }`}
+                  >
+                    {msg.attachment && (
+                      <div className="mb-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0d0e11] border border-[#2e323d] text-xs text-cyan-300">
+                        <FileText className="w-3.5 h-3.5" />
+                        <span className="truncate max-w-[180px]">{msg.attachment.name}</span>
+                      </div>
+                    )}
 
-                  {msg.meta && (
-                    <div className="mt-3 pt-2 border-t border-[#2e2f32] flex flex-wrap items-center gap-2 text-[11px] text-gray-400">
-                      <span className="text-blue-400 font-medium">{msg.meta.provider}</span>
-                      <span>•</span>
-                      <span className="font-mono">{msg.meta.model}</span>
-                      <span>•</span>
-                      <span>{msg.meta.tokens.toLocaleString()} tokens</span>
-                      {msg.meta.autoSwitched && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 text-amber-300">
-                          <ArrowRightLeft className="w-3 h-3" /> Auto-Switched
-                        </span>
-                      )}
+                    {msg.role === 'user' ? (
+                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                    ) : (
+                      <div className="space-y-2 break-words overflow-hidden">
+                        <ReactMarkdown
+                          components={{
+                            code: ({ className, children }) => (
+                              <CodeBlock className={className}>{children}</CodeBlock>
+                            ),
+                            p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
+                            ul: ({ children }) => (
+                              <ul className="list-disc pl-5 space-y-1 my-2">{children}</ul>
+                            ),
+                            ol: ({ children }) => (
+                              <ol className="list-decimal pl-5 space-y-1 my-2">{children}</ol>
+                            ),
+                          }}
+                        >
+                          {msg.content}
+                        </ReactMarkdown>
+                      </div>
+                    )}
+
+                    {msg.meta && (
+                      <div className="mt-3 pt-2 border-t border-[#222630] flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-400">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-cyan-400 font-medium">{msg.meta.provider}</span>
+                          <span>•</span>
+                          <span className="font-mono truncate max-w-[140px] sm:max-w-none">
+                            {msg.meta.model}
+                          </span>
+                          <span>•</span>
+                          <span>{msg.meta.tokens.toLocaleString()} tok</span>
+                          {msg.meta.autoSwitched && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">
+                              <ArrowRightLeft className="w-3 h-3" /> Auto-Switched
+                            </span>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleCopyFullMessage(msg.id, msg.content)}
+                          className="text-gray-400 hover:text-white flex items-center gap-1"
+                        >
+                          {copiedMsgId === msg.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedMsgId === msg.id ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {msg.role === 'user' && (
+                    <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-[#222630] flex items-center justify-center shrink-0 mt-1">
+                      <User className="w-4 h-4 text-gray-300" />
                     </div>
                   )}
                 </div>
+              ))}
 
-                {msg.role === 'user' && (
-                  <div className="w-8 h-8 rounded-full bg-[#2e2f32] flex items-center justify-center shrink-0 mt-1">
-                    <User className="w-4 h-4 text-gray-300" />
+              {/* লাইভ স্ট্রিমিং বাবল (লেখা চলাকালীন স্ক্রিনে টাইপ হতে থাকবে) */}
+              {sending && (
+                <div className="flex gap-2.5 sm:gap-3.5 justify-start">
+                  <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center shrink-0 mt-1">
+                    <Bot className="w-4 h-4 text-cyan-400 animate-pulse" />
                   </div>
-                )}
-              </div>
-            ))
-          )}
-
-          {sending && (
-            <div className="flex items-center gap-3 text-sm text-gray-400">
-              <RefreshCw className="w-4 h-4 animate-spin text-blue-400" />
-              <span>AI চিন্তা করছে ও উত্তর তৈরি করছে...</span>
-            </div>
+                  <div className="max-w-[90%] sm:max-w-[85%] rounded-2xl px-3.5 sm:px-4 py-3 text-xs sm:text-sm leading-relaxed bg-[#16181d] border border-cyan-500/30 text-[#e3e3e3]">
+                    {streamingText ? (
+                      <div className="space-y-2 break-words overflow-hidden">
+                        <ReactMarkdown
+                          components={{
+                            code: ({ className, children }) => (
+                              <CodeBlock className={className}>{children}</CodeBlock>
+                            ),
+                            p: ({ children }) => <p className="mb-2 last:mb-0">{children}</p>,
+                            ul: ({ children }) => (
+                              <ul className="list-disc pl-5 space-y-1 my-2">{children}</ul>
+                            ),
+                            ol: ({ children }) => (
+                              <ol className="list-decimal pl-5 space-y-1 my-2">{children}</ol>
+                            ),
+                          }}
+                        >
+                          {streamingText}
+                        </ReactMarkdown>
+                        {streamingMeta && (
+                          <div className="pt-2 border-t border-[#222630] text-[11px] text-cyan-400 flex items-center gap-1.5">
+                            <RefreshCw className="w-3 h-3 animate-spin" />
+                            <span>
+                              লিখছে: {streamingMeta.provider} ({streamingMeta.model})
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 text-cyan-400">
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>TRICK A4IF AI সংযোগ স্থাপন করছে...</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
           )}
 
           <div ref={messagesEndRef} />
@@ -366,8 +595,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       </div>
 
       {errorBanner && (
-        <div className="max-w-3xl mx-auto w-full px-4 mb-2">
-          <div className="bg-red-500/15 border border-red-500/30 text-red-300 text-xs rounded-xl px-4 py-2.5 flex items-center justify-between gap-2">
+        <div className="max-w-3xl mx-auto w-full px-3 sm:px-4 mb-2">
+          <div className="bg-red-500/15 border border-red-500/30 text-red-300 text-xs rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
             <span className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               {errorBanner}
@@ -379,19 +608,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       )}
 
-      <div className="p-4 bg-[#131314] shrink-0">
+      <div className="p-2.5 sm:p-4 bg-[#0d0e11] border-t border-[#1c1f26] shrink-0">
         <div className="max-w-3xl mx-auto">
           {uploadingMedia && (
-            <div className="mb-2 px-4 py-2 rounded-xl bg-blue-500/10 border border-blue-500/30 text-xs text-blue-300 flex items-center gap-2">
+            <div className="mb-2 px-3.5 py-2 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-300 flex items-center gap-2">
               <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ফাইল/ভিডিও Google AI সার্ভারে আপলোড ও প্রসেস হচ্ছে...
+              ফাইল/ভিডিও প্রসেস হচ্ছে...
             </div>
           )}
 
           {attachment && (
-            <div className="mb-2 inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#1e1f20] border border-[#333537] text-xs text-white">
-              <FileText className="w-4 h-4 text-blue-400" />
-              <span className="max-w-[200px] truncate">{attachment.name}</span>
+            <div className="mb-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#16181d] border border-[#2e323d] text-xs text-white">
+              <FileText className="w-4 h-4 text-cyan-400" />
+              <span className="max-w-[180px] truncate">{attachment.name}</span>
               <span className="text-gray-400">
                 ({(attachment.size / (1024 * 1024)).toFixed(2)} MB)
               </span>
@@ -405,8 +634,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           )}
 
           <form
-            onSubmit={handleSend}
-            className="bg-[#1e1f20] border border-[#333537] focus-within:border-blue-500/60 rounded-2xl p-2 flex items-end gap-2 transition"
+            onSubmit={(e) => handleSend(e)}
+            className="bg-[#16181d] border border-[#2e323d] focus-within:border-cyan-500/60 rounded-2xl p-1.5 sm:p-2 flex items-end gap-1.5 sm:gap-2 transition"
           >
             <input
               ref={fileInputRef}
@@ -427,8 +656,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={uploadingMedia || sending}
-              title="ছবি, PDF বা কোড ফাইল আপলোড করুন"
-              className="p-2.5 rounded-xl text-gray-400 hover:text-white hover:bg-[#2a2b2e] transition disabled:opacity-40"
+              title="ফাইল বা ছবি আপলোড"
+              className="p-2.5 rounded-xl text-gray-400 hover:text-cyan-300 hover:bg-[#222630] transition disabled:opacity-40 shrink-0"
             >
               <Paperclip className="w-5 h-5" />
             </button>
@@ -437,8 +666,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               type="button"
               onClick={() => videoInputRef.current?.click()}
               disabled={uploadingMedia || sending}
-              title="ভিডিও আপলোড করুন"
-              className="p-2.5 rounded-xl text-gray-400 hover:text-purple-400 hover:bg-[#2a2b2e] transition disabled:opacity-40"
+              title="ভিডিও আপলোড"
+              className="p-2.5 rounded-xl text-gray-400 hover:text-purple-400 hover:bg-[#222630] transition disabled:opacity-40 shrink-0"
             >
               <Video className="w-5 h-5" />
             </button>
@@ -453,17 +682,28 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   handleSend(e);
                 }
               }}
-              placeholder="Gemini AI-কে কিছু জিজ্ঞাসা করুন বা কোড লিখতে বলুন..."
-              className="flex-1 bg-transparent text-sm text-white placeholder-gray-400 resize-none py-2.5 px-2 focus:outline-none max-h-40"
+              placeholder="TRICK A4IF AI-কে লিখুন..."
+              className="flex-1 bg-transparent text-sm text-white placeholder-gray-400 resize-none py-2.5 px-1.5 focus:outline-none max-h-36 min-w-0"
             />
 
-            <button
-              type="submit"
-              disabled={(!input.trim() && !attachment) || sending || uploadingMedia}
-              className="p-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:bg-[#2a2b2e] disabled:text-gray-500 text-white transition"
-            >
-              <Send className="w-5 h-5" />
-            </button>
+            {sending ? (
+              <button
+                type="button"
+                onClick={handleStopGenerating}
+                title="লেখা থামান"
+                className="p-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white transition shrink-0"
+              >
+                <Square className="w-5 h-5 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={(!input.trim() && !attachment) || uploadingMedia}
+                className="p-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:bg-[#222630] disabled:text-gray-500 text-white transition shrink-0"
+              >
+                <Send className="w-5 h-5" />
+              </button>
+            )}
           </form>
         </div>
       </div>
