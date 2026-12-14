@@ -40,10 +40,35 @@ const PROVIDERS: ProviderConfig[] = [
     name: 'Gemini Engine',
     modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
     authHeader: () => ({}),
-    parseModels: (data) =>
-      (data.models || [])
-        .filter((m: any) => m.supportedGenerationMethods?.includes('generateContent'))
-        .map((m: any) => m.name.replace('models/', '')),
+    parseModels: (data) => {
+      const validChatModels = (data.models || [])
+        .filter((m: any) => {
+          const methods: string[] = m.supportedGenerationMethods || [];
+          const name: string = (m.name || '').toLowerCase();
+          return (
+            methods.includes('generateContent') &&
+            !name.includes('embedding') &&
+            !name.includes('aqa') &&
+            !name.includes('imagen') &&
+            !name.includes('veo')
+          );
+        })
+        .map((m: any) => m.name.replace('models/', ''));
+
+      // ফ্ল্যাশ ও লেটেস্ট চ্যাট মডেলগুলোকে সবার আগে (Default হিসেবে) সাজানো
+      return validChatModels.sort((a: string, b: string) => {
+        const score = (id: string) => {
+          if (id === 'gemini-2.5-flash') return 100;
+          if (id === 'gemini-2.0-flash') return 90;
+          if (id.includes('2.5-flash')) return 85;
+          if (id.includes('2.0-flash')) return 80;
+          if (id.includes('1.5-flash')) return 70;
+          if (id.includes('pro')) return 60;
+          return 10;
+        };
+        return score(b) - score(a);
+      });
+    },
     supportsMedia: true,
   },
   {
@@ -87,7 +112,8 @@ const PROVIDERS: ProviderConfig[] = [
     parseModels: (data) =>
       (data.data || [])
         .map((m: any) => m.id)
-        .filter((id: string) => !id.toLowerCase().includes('whisper')),
+        .filter((id: string) => !id.toLowerCase().includes('whisper'))
+        .sort((a: string) => (a.includes('llama-3.3-70b') ? -1 : 1)),
     supportsMedia: false,
   },
   {
@@ -268,6 +294,35 @@ export async function detectApiKeyClient(apiKey: string) {
   );
 }
 
+// পুরনো সেভ করা কী-এর ক্ষেত্রেও যেন নিরাপদ চ্যাট মডেল সিলেক্ট হয়
+function pickBestModelForSlot(keyItem: KeyEntry, preferredModel?: string): string {
+  if (preferredModel && keyItem.models.includes(preferredModel)) {
+    return preferredModel;
+  }
+  if (keyItem.providerId === 'gemini') {
+    const safeModels = keyItem.models.filter(
+      (m) =>
+        !m.toLowerCase().includes('embedding') &&
+        !m.toLowerCase().includes('aqa') &&
+        !m.toLowerCase().includes('imagen') &&
+        !m.toLowerCase().includes('veo')
+    );
+    const preferredOrder = [
+      'gemini-2.5-flash',
+      'gemini-2.0-flash',
+      'gemini-2.0-flash-lite',
+      'gemini-1.5-flash',
+      'gemini-2.5-pro',
+    ];
+    for (const p of preferredOrder) {
+      if (safeModels.includes(p)) return p;
+    }
+    if (safeModels.length > 0) return safeModels[0];
+    return 'gemini-2.0-flash';
+  }
+  return keyItem.models[0] || '';
+}
+
 interface StreamResult {
   text: string;
   usage: { promptTokens: number; completionTokens: number; totalTokens: number };
@@ -276,7 +331,6 @@ interface StreamResult {
   errorMessage?: string;
 }
 
-// ১. Gemini Real-Time SSE Streaming
 async function streamGemini(
   apiKey: string,
   model: string,
@@ -314,7 +368,8 @@ async function streamGemini(
       };
     });
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(
+  const cleanModel = model.replace(/^models\//, '');
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:streamGenerateContent?alt=sse&key=${encodeURIComponent(
     apiKey
   )}`;
 
@@ -333,7 +388,7 @@ async function streamGemini(
   });
 
   if (!res.ok) {
-    let errMsg = 'Gemini Engine Error';
+    let errMsg = `Gemini Error (${res.status})`;
     try {
       const errJson = await res.json();
       errMsg = errJson.error?.message || errMsg;
@@ -405,7 +460,7 @@ async function streamGemini(
             };
           }
         } catch {
-          // আংশিক JSON চাঙ্ক ইগনোর
+          // ignore partial JSON
         }
       }
     }
@@ -426,7 +481,6 @@ async function streamGemini(
   return { text: accumulated, usage, interruptedBy: 'none' };
 }
 
-// ২. OpenAI-Compatible Real-Time SSE Streaming (Groq, NVIDIA, GitHub, Cerebras, Mistral, Chutes, etc.)
 async function streamOpenAICompatible(
   providerId: string,
   apiKey: string,
@@ -471,7 +525,7 @@ async function streamOpenAICompatible(
   });
 
   if (!res.ok) {
-    let errMsg = `${providerId} API Error`;
+    let errMsg = `${providerId} API Error (${res.status})`;
     try {
       const errJson = await res.json();
       errMsg = errJson.error?.message || errMsg;
@@ -541,7 +595,7 @@ async function streamOpenAICompatible(
             };
           }
         } catch {
-          // আংশিক JSON চাঙ্ক ইগনোর
+          // ignore
         }
       }
     }
@@ -555,7 +609,6 @@ async function streamOpenAICompatible(
     };
   }
 
-  // স্ট্রিমিংয়ে অনেক প্রোভাইডার usage পাঠায় না, তাই আনুমানিক টোকেন গণনা
   if (usage.totalTokens === 0 && accumulated.length > 0) {
     const estOut = Math.ceil(accumulated.length / 4);
     const estIn = Math.ceil(
@@ -571,7 +624,6 @@ async function streamOpenAICompatible(
   return { text: accumulated, usage, interruptedBy: 'none' };
 }
 
-// ৩. Cohere Streaming / Fallback
 async function streamCohere(
   apiKey: string,
   model: string,
@@ -625,7 +677,6 @@ async function streamCohere(
   };
 }
 
-// ৪. মাস্টার রাউটার: রিয়েল-টাইম স্ট্রিমিং + মাঝপথে অটো-সুইচ ও কন্টিনিউয়েশন
 export async function streamChatWithAutoSwitch(params: {
   messages: RouterChatMessage[];
   candidateKeys: KeyEntry[];
@@ -673,18 +724,14 @@ export async function streamChatWithAutoSwitch(params: {
   let lastUsedModel = '';
   let didSwitchMidStream = false;
   let handoffCount = 0;
-  const MAX_HANDOFFS = 4; // একটি উত্তরে সর্বোচ্চ ৪ বার পর্যন্ত হ্যান্ডওভার
+  const MAX_HANDOFFS = 4;
 
   for (let i = 0; i < filteredKeys.length; i++) {
     const keyItem = filteredKeys[i];
-    const modelToUse =
-      preferredModel && keyItem.models.includes(preferredModel)
-        ? preferredModel
-        : keyItem.models[0];
+    const modelToUse = pickBestModelForSlot(keyItem, preferredModel);
 
     if (!modelToUse) continue;
 
-    // যদি আগের মডেল থেকে আংশিক লেখা এসে থাকে, তবে হ্যান্ডওভার কনটেক্সট তৈরি করা
     const currentMessages: RouterChatMessage[] =
       combinedReply.trim().length > 0
         ? [
@@ -701,7 +748,6 @@ export async function streamChatWithAutoSwitch(params: {
     const slotStartedAt = keyItem.lastRotatedAt || keyItem.addedAt || Date.now();
     const hasMoreBackups = i < filteredKeys.length - 1;
 
-    // চলমান লেখার মাঝেই ১–২ ঘণ্টার সময় পূর্ণ হয়েছে কি না চেক করার ফাংশন
     const shouldStopForRotation = () => {
       if (!autoRotationEnabled || !hasMoreBackups) return false;
       return Date.now() - slotStartedAt >= runLimitMs;
@@ -755,7 +801,6 @@ export async function streamChatWithAutoSwitch(params: {
       lastUsedModel = modelToUse;
     }
 
-    // কেস ১: লেখা সম্পূর্ণভাবে শেষ হয়েছে!
     if (stepResult.interruptedBy === 'none') {
       return {
         reply: combinedReply,
@@ -769,17 +814,13 @@ export async function streamChatWithAutoSwitch(params: {
       };
     }
 
-    // কেস ২: চলমান লেখার মাঝেই ১–২ ঘণ্টা সময় পূর্ণ হয়েছে -> Auto-Sleep দিয়ে পরের মডেলে হ্যান্ডওভার
     if (stepResult.interruptedBy === 'time_limit') {
       sleptKeyIds.push(keyItem.id);
       if (hasMoreBackups && handoffCount < MAX_HANDOFFS) {
         didSwitchMidStream = true;
         handoffCount++;
         const nextKey = filteredKeys[i + 1];
-        const nextModel =
-          preferredModel && nextKey.models.includes(preferredModel)
-            ? preferredModel
-            : nextKey.models[0];
+        const nextModel = pickBestModelForSlot(nextKey, preferredModel);
         callbacks.onSwitch?.(
           keyItem.providerName,
           nextKey.providerName,
@@ -790,16 +831,12 @@ export async function streamChatWithAutoSwitch(params: {
       }
     }
 
-    // কেস ৩: টোকেন লিমিট (MAX_TOKENS) শেষ হওয়ায় কোড মাঝপথে থেমেছে -> পরের স্লটে কন্টিনিউ
     if (stepResult.interruptedBy === 'max_tokens') {
       if (hasMoreBackups && handoffCount < MAX_HANDOFFS) {
         didSwitchMidStream = true;
         handoffCount++;
         const nextKey = filteredKeys[i + 1];
-        const nextModel =
-          preferredModel && nextKey.models.includes(preferredModel)
-            ? preferredModel
-            : nextKey.models[0];
+        const nextModel = pickBestModelForSlot(nextKey, preferredModel);
         callbacks.onSwitch?.(
           keyItem.providerName,
           nextKey.providerName,
@@ -810,7 +847,6 @@ export async function streamChatWithAutoSwitch(params: {
       }
     }
 
-    // কেস ৪: মাঝপথে Rate Limit (429) বা এরর খেয়েছে -> কুলডাউনে পাঠিয়ে পরের স্লটে সুইচ
     if (stepResult.interruptedBy === 'error') {
       errors.push(`${keyItem.providerName} (${modelToUse}): ${stepResult.errorMessage}`);
       if (
@@ -826,10 +862,7 @@ export async function streamChatWithAutoSwitch(params: {
           didSwitchMidStream = true;
           handoffCount++;
           const nextKey = filteredKeys[i + 1];
-          const nextModel =
-            preferredModel && nextKey.models.includes(preferredModel)
-              ? preferredModel
-              : nextKey.models[0];
+          const nextModel = pickBestModelForSlot(nextKey, preferredModel);
           callbacks.onSwitch?.(
             keyItem.providerName,
             nextKey.providerName,
@@ -841,7 +874,6 @@ export async function streamChatWithAutoSwitch(params: {
       }
     }
 
-    // যদি আংশিক লেখা ইতিমধ্যে জেনারেট হয়ে থাকে, তবে সেটা হারিয়ে না ফেলে রিটার্ন করা
     if (combinedReply.trim().length > 0) {
       return {
         reply: combinedReply,
@@ -857,7 +889,7 @@ export async function streamChatWithAutoSwitch(params: {
   }
 
   throw {
-    message: 'সবগুলো যুক্ত করা API Key-এর লিমিট শেষ বা সাময়িক ত্রুটি দেখা দিয়েছে।',
+    message: errors[0] || 'সবগুলো যুক্ত করা API Key-এর লিমিট শেষ বা সাময়িক ত্রুটি দেখা দিয়েছে।',
     details: errors,
     failedKeyIds,
   };
