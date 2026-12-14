@@ -52,6 +52,21 @@ function isSafeGeminiChatModel(modelId: string): boolean {
   return !EXCLUDED_GEMINI_KEYWORDS.some((kw) => lower.includes(kw));
 }
 
+function scoreGeminiModel(id: string): number {
+  const lower = id.toLowerCase();
+  if (lower === 'gemini-3.5-flash-lite') return 120;
+  if (lower === 'gemini-3.5-flash') return 115;
+  if (lower === 'gemini-3-flash') return 110;
+  if (lower === 'gemini-3.5-pro') return 105;
+  if (lower.includes('3.5-flash') && !lower.includes('preview')) return 100;
+  if (lower.includes('3-flash') && !lower.includes('preview')) return 95;
+  if (lower.includes('flash-lite') && !lower.includes('preview')) return 90;
+  if (lower.includes('flash') && !lower.includes('preview') && !lower.includes('exp')) return 80;
+  if (lower.includes('pro') && !lower.includes('preview') && !lower.includes('exp')) return 70;
+  if (lower.includes('gemma')) return 60;
+  return 10;
+}
+
 const PROVIDERS: ProviderConfig[] = [
   {
     id: 'gemini',
@@ -67,19 +82,7 @@ const PROVIDERS: ProviderConfig[] = [
         })
         .map((m: any) => m.name.replace('models/', ''));
 
-      return validChatModels.sort((a: string, b: string) => {
-        const score = (id: string) => {
-          if (id === 'gemini-2.5-flash') return 100;
-          if (id === 'gemini-2.0-flash') return 95;
-          if (id === 'gemini-2.0-flash-lite') return 90;
-          if (id === 'gemini-1.5-flash') return 85;
-          if (id === 'gemini-2.5-pro') return 80;
-          if (id.includes('flash') && !id.includes('preview') && !id.includes('exp')) return 75;
-          if (id.includes('pro') && !id.includes('preview') && !id.includes('exp')) return 65;
-          return 10;
-        };
-        return score(b) - score(a);
-      });
+      return validChatModels.sort((a: string, b: string) => scoreGeminiModel(b) - scoreGeminiModel(a));
     },
     supportsMedia: true,
   },
@@ -306,37 +309,23 @@ export async function detectApiKeyClient(apiKey: string) {
   );
 }
 
-// প্রতিটি কী-এর জন্য সর্বোচ্চ ৩টি নিরাপদ ক্যান্ডিডেট মডেল তৈরি করা
+// লেটেস্ট ৩.৫ এবং অটো-ডিটেক্টেড সব চ্যাট মডেলের অগ্রাধিকার তালিকা
 function getCandidateModelsForSlot(keyItem: KeyEntry, preferredModel?: string): string[] {
   if (preferredModel && keyItem.models.includes(preferredModel)) {
     return [preferredModel];
   }
 
   if (keyItem.providerId === 'gemini') {
-    const safeModels = keyItem.models.filter((m) => isSafeGeminiChatModel(m));
-    const stablePriority = [
-      'gemini-2.5-flash',
-      'gemini-2.0-flash',
-      'gemini-2.0-flash-lite',
-      'gemini-1.5-flash',
-      'gemini-2.5-pro',
-    ];
-    const ordered: string[] = [];
-    for (const p of stablePriority) {
-      if (safeModels.includes(p)) ordered.push(p);
-    }
-    for (const m of safeModels) {
-      if (!ordered.includes(m) && !m.includes('preview') && !m.includes('exp')) {
-        ordered.push(m);
-      }
-    }
-    if (ordered.length === 0) {
-      return ['gemini-2.5-flash', 'gemini-2.0-flash'];
-    }
-    return ordered.slice(0, 3);
+    const safeModels = keyItem.models
+      .filter((m) => isSafeGeminiChatModel(m))
+      .sort((a, b) => scoreGeminiModel(b) - scoreGeminiModel(a));
+
+    const latestFallbacks = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash'];
+    const combined = Array.from(new Set([...latestFallbacks, ...safeModels]));
+    return combined.slice(0, 6);
   }
 
-  return keyItem.models.slice(0, 2);
+  return keyItem.models.slice(0, 3);
 }
 
 interface StreamResult {
@@ -842,7 +831,7 @@ export async function streamChatWithAutoSwitch(params: {
             nextModel,
             'সময় পূর্ণ হওয়ায় Auto-Sleep ও লাইভ হ্যান্ডওভার'
           );
-          break; // পরের কী-তে যাবে
+          break;
         }
       }
 
@@ -864,8 +853,8 @@ export async function streamChatWithAutoSwitch(params: {
 
       if (stepResult.interruptedBy === 'error') {
         errors.push(`${keyItem.providerName} (${modelToUse}): ${stepResult.errorMessage}`);
-        // যদি ৪০০ (মডেল সাপোর্ট না করা) হয় তবে ওই একই কী-এর পরের মডেল ট্রাই করবে
-        if (stepResult.errorStatus === 400) {
+        // ৪০০ বা ৪০৪ হলে ওই একই কী-এর পরের মডেল ট্রাই করবে
+        if (stepResult.errorStatus === 400 || stepResult.errorStatus === 404) {
           continue;
         }
         if (
@@ -874,7 +863,7 @@ export async function streamChatWithAutoSwitch(params: {
           stepResult.errorStatus === 403
         ) {
           failedKeyIds.push(keyItem.id);
-          break; // এই কী-এর লিমিট শেষ, তাই পরের কী-তে যাবে
+          break;
         }
       }
     }
