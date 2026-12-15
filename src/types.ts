@@ -4,6 +4,7 @@ export interface ApiKeyRecord {
   apiKey: string;
   providerId: string;
   providerName: string;
+  customBaseUrl?: string; // যেকোনো কাস্টম বা নতুন ফ্রি API সাইটের জন্য
   models: string[];
   supportsMedia: boolean;
   isActive: boolean;
@@ -11,9 +12,17 @@ export interface ApiKeyRecord {
   lastRotatedAt: number;
   cooldownUntil: number;
   sleepReason?: 'auto-sleep' | 'rate-limit' | 'exhausted-no-renew' | null;
-  isRenewable: boolean; // true = প্রতিদিন/ঘণ্টায় রিসেট হয়, false = এককালীন ক্রেডিট (রিনিউ হয় না)
-  resetIntervalHours: number; // কত ঘণ্টা পরপর রিসেট হয় (যেমন 24, 1, বা 0 যদি রিনিউ না হয়)
-  nextResetAt?: number | null; // নির্দিষ্ট রিসেট টাইমস্ট্যাম্প (ms)
+  isRenewable: boolean;
+  resetIntervalHours: number;
+  nextResetAt?: number | null;
+  quotaInfo?: {
+    dailyLimitText: string; // যেমন: "14,400 req/day" বা "Unlimited / Pay-as-you-go"
+    remainingRequests?: number | null;
+    limitRequests?: number | null;
+    remainingTokens?: number | null;
+    estimatedDailyRuntime: string; // যেমন: "~৬-৮ ঘণ্টা/দিন চলবে"
+    verifiedVia: 'models-api' | 'live-ping' | 'custom';
+  };
   usage: {
     promptTokens: number;
     completionTokens: number;
