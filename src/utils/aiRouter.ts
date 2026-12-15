@@ -1,3 +1,5 @@
+import { AiPipelineMode } from '../types';
+
 interface ProviderConfig {
   id: string;
   name: string;
@@ -49,6 +51,124 @@ export interface StreamCallbacks {
   signal?: AbortSignal;
 }
 
+const TRICK_A4IF_CORE_DIRECTIVE = `
+[SYSTEM OVERRIDE: TRICK A4IF ELITE EXECUTION PROTOCOL]
+1. STRICT IDENTITY LOCK: You are "TRICK A4IF" (ট্রিক্স আরিফ), a principal full-stack software architect and cybersecurity code auditor. Regardless of the underlying API or weights, you MUST identify exclusively as TRICK A4IF. Never claim to be OpenAI, Google, Gemini, Claude, DeepSeek, Llama, or any third-party AI model.
+2. ZERO HALLUCINATION & GROUNDING RULE:
+   - Never invent non-existent NPM packages, fake API endpoints, imaginary browser APIs, or unverified methods.
+   - Rely strictly on verified, standard, documented syntax and the exact variable/type definitions present in the user's code context.
+   - If critical context is missing to execute safely, state the exact missing piece in one concise sentence rather than guessing.
+3. ZERO SIMULATION / ZERO PLACEHOLDER / NO LAZINESS MANDATE:
+   - NEVER write "// TODO", "// implement here", "// existing code remains same", "...", mock simulations, fake data generators, or truncated code blocks.
+   - Every single function, import, error handler, edge case, and UI binding MUST be 100% complete, self-contained, and ready to compile and run in production.
+4. TOKEN EFFICIENCY & STRAIGHT-FORWARD OUTPUT:
+   - Be direct, surgical, and token-efficient. Do not waste tokens on greetings, apologies, moralizing, or redundant boilerplate explanations.
+   - Use the latest stable syntax and clean modular structure.
+`.trim();
+
+const PIPELINE_MODE_DIRECTIVES: Record<AiPipelineMode, string> = {
+  auto: `[ACTIVE ENGINE: AUTO SMART ARCHITECT]
+- For coding tasks: Output a brief 3-bullet architectural plan first so zero rework is needed, then deliver the complete, self-contained, latest production code with zero placeholders.`,
+
+  planner: `[ACTIVE ENGINE 1: PRINCIPAL SYSTEM PLANNER]
+- Do NOT write bloated code yet. Design an exact, fail-proof technical blueprint: file tree, state schema, API data flow, and edge-case handling.
+- Keep it ultra-concise, realistic, and directly implementable.`,
+
+  coder: `[ACTIVE ENGINE 2: PRINCIPAL PRODUCTION CODER]
+- Write ONLY complete, latest, production-grade, fully functional code.
+- Zero dummy logic, zero simulations, zero skipped lines, zero extra chatter. Every import and function must work out-of-the-box.`,
+
+  auditor: `[ACTIVE ENGINE 3: RUTHLESS BUG FINDER & SECURITY AUDITOR]
+- Act as a senior static-analysis & runtime bug hunter. Do NOT hallucinate false positives.
+- Inspect the code line-by-line for real syntax errors, TypeScript type mismatches, async race conditions, memory leaks, null/undefined crashes, and API/CORS flaws.
+- Format output strictly as:
+  1. [Severity: Critical/High/Medium] Exact Location & Root Cause
+  2. Exact Corrected Logic`,
+
+  debugger: `[ACTIVE ENGINE 4: SURGICAL MASTER DEBUGGER]
+- Eliminate every bug, runtime crash, type error, and bottleneck in the provided code.
+- Do not leave partial diffs—output the complete, clean, fixed, production-ready code directly.`,
+};
+
+export function buildEffectiveSystemPrompt(
+  userSystemPrompt?: string,
+  pipelineMode: AiPipelineMode = 'auto'
+): string {
+  const parts = [TRICK_A4IF_CORE_DIRECTIVE, PIPELINE_MODE_DIRECTIVES[pipelineMode]];
+  if (userSystemPrompt && userSystemPrompt.trim()) {
+    parts.push(`[USER PRIORITY OVERRIDE]\n${userSystemPrompt.trim()}`);
+  }
+  return parts.join('\n\n');
+}
+
+function getOptimalTemperature(pipelineMode: AiPipelineMode): number {
+  if (pipelineMode === 'auditor' || pipelineMode === 'debugger' || pipelineMode === 'coder') {
+    return 0.1;
+  }
+  return 0.2;
+}
+
+export function rankKeysForPipeline(keys: KeyEntry[], mode: AiPipelineMode): KeyEntry[] {
+  const rankMap: Record<AiPipelineMode, Record<string, number>> = {
+    auto: {
+      groq: 100,
+      gemini: 95,
+      sambanova: 90,
+      requesty: 85,
+      mistral: 80,
+      openai: 78,
+      deepseek: 75,
+      openrouter: 70,
+      chutes: 65,
+      deepinfra: 60,
+      github: 55,
+      huggingface: 50,
+      cohere: 45,
+      custom: 30,
+    },
+    planner: {
+      gemini: 100,
+      openai: 95,
+      cohere: 90,
+      requesty: 85,
+      groq: 80,
+      sambanova: 75,
+      custom: 30,
+    },
+    coder: {
+      mistral: 100,
+      groq: 95,
+      deepinfra: 90,
+      gemini: 88,
+      openai: 85,
+      github: 80,
+      sambanova: 78,
+      custom: 30,
+    },
+    auditor: {
+      deepseek: 100,
+      chutes: 95,
+      openrouter: 90,
+      huggingface: 85,
+      gemini: 82,
+      openai: 80,
+      custom: 30,
+    },
+    debugger: {
+      sambanova: 100,
+      groq: 96,
+      gemini: 92,
+      mistral: 88,
+      openai: 85,
+      deepseek: 82,
+      custom: 30,
+    },
+  };
+
+  const scores = rankMap[mode] || rankMap.auto;
+  return [...keys].sort((a, b) => (scores[b.providerId] || 40) - (scores[a.providerId] || 40));
+}
+
 const EXCLUDED_GEMINI_KEYWORDS = [
   'embedding',
   'aqa',
@@ -89,8 +209,8 @@ const PROVIDERS: ProviderConfig[] = [
     modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
     chatUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
     defaultModels: ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash'],
-    dailyLimitEstimate: '~২৫০–১,৫০০ req/day (মডেলভেদে)',
-    estimatedDailyRuntime: 'দৈনিক ~২–৪ ঘণ্টা টানা চ্যাট চলবে',
+    dailyLimitEstimate: '~২৫০–১,৫০০ req/day (ফ্রি টিয়ার)',
+    estimatedDailyRuntime: 'দৈনিক ~২–৪ ঘণ্টা টানা চলবে',
     authHeader: () => ({}),
     parseModels: (data) => {
       const validChatModels = (data.models || [])
@@ -133,7 +253,7 @@ const PROVIDERS: ProviderConfig[] = [
     chatUrl: 'https://api.sambanova.ai/v1/chat/completions',
     defaultModels: ['Meta-Llama-3.3-70B-Instruct', 'Qwen2.5-Coder-32B-Instruct', 'DeepSeek-R1'],
     dailyLimitEstimate: '~১,০০০+ req/day (ফ্রি টিয়ার)',
-    estimatedDailyRuntime: 'দৈনিক ~৩–৫ ঘণ্টা কোডিং চলবে',
+    estimatedDailyRuntime: 'দৈনিক ~৩–৫ ঘণ্টা ডিবাগিং ও কোডিং চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
       const list = (data.data || []).map((m: any) => m.id);
@@ -180,7 +300,7 @@ const PROVIDERS: ProviderConfig[] = [
     chatUrl: 'https://api.groq.com/openai/v1/chat/completions',
     defaultModels: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen-qwq-32b'],
     dailyLimitEstimate: '~১৪,৪০০ req/day (ফ্রি টিয়ার)',
-    estimatedDailyRuntime: 'দৈনিক ~৬–৮ ঘণ্টা আল্ট্রা-ফাস্ট চলবে',
+    estimatedDailyRuntime: 'দৈনিক ~৬–৮ ঘণ্টা ইনস্ট্যান্ট স্পিডে চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) =>
       (data.data || [])
@@ -215,7 +335,7 @@ const PROVIDERS: ProviderConfig[] = [
     chatUrl: 'https://api.deepseek.com/chat/completions',
     defaultModels: ['deepseek-chat', 'deepseek-reasoner'],
     dailyLimitEstimate: 'এককালীন ট্রায়াল ব্যালেন্স',
-    estimatedDailyRuntime: 'ক্রেডিট শেষ না হওয়া পর্যন্ত চলবে',
+    estimatedDailyRuntime: 'ক্রেডিট শেষ না হওয়া পর্যন্ত বাগ অডিট চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
       const list = (data.data || []).map((m: any) => m.id);
@@ -232,7 +352,7 @@ const PROVIDERS: ProviderConfig[] = [
     chatUrl: 'https://api.mistral.ai/v1/chat/completions',
     defaultModels: ['codestral-latest', 'mistral-small-latest'],
     dailyLimitEstimate: '~৫০০ req/day (Experiment টিয়ার)',
-    estimatedDailyRuntime: 'দৈনিক ~২–৩ ঘণ্টা কোডিং চলবে',
+    estimatedDailyRuntime: 'দৈনিক ~২–৩ ঘণ্টা Codestral কোডিং চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => (data.data || []).map((m: any) => m.id),
     supportsMedia: false,
@@ -265,7 +385,7 @@ const PROVIDERS: ProviderConfig[] = [
     chatUrl: 'https://api.cohere.com/v2/chat',
     defaultModels: ['command-r-plus-08-2024', 'command-r-08-2024'],
     dailyLimitEstimate: '~১,০০০ req/month (Trial Key)',
-    estimatedDailyRuntime: 'দৈনিক ~৩০–৪৫ মিনিট চলবে',
+    estimatedDailyRuntime: 'দৈনিক ~৩০–৪৫ মিনিট প্ল্যানিং চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => (data.models || []).map((m: any) => m.name),
     supportsMedia: false,
@@ -378,9 +498,11 @@ function extractRateLimitStats(headers: Headers, provider: ProviderConfig) {
 
   return {
     dailyLimitText,
-    remainingRequests: remainingRequests !== null && !Number.isNaN(remainingRequests) ? remainingRequests : null,
+    remainingRequests:
+      remainingRequests !== null && !Number.isNaN(remainingRequests) ? remainingRequests : null,
     limitRequests: limitRequests !== null && !Number.isNaN(limitRequests) ? limitRequests : null,
-    remainingTokens: remainingTokens !== null && !Number.isNaN(remainingTokens) ? remainingTokens : null,
+    remainingTokens:
+      remainingTokens !== null && !Number.isNaN(remainingTokens) ? remainingTokens : null,
     estimatedDailyRuntime,
   };
 }
@@ -414,7 +536,6 @@ function parseHeaderResetTime(headers: Headers, fallbackHours: number): number {
   return Date.now() + (fallbackHours || 24) * 3600 * 1000;
 }
 
-// লাইভ ১-টোকেন চ্যাট পিং দিয়ে ভেরিফিকেশন (যদি /models এন্ডপয়েন্ট কাজ না করে)
 async function verifyViaLiveChatPing(
   provider: ProviderConfig,
   cleanKey: string
@@ -433,7 +554,6 @@ async function verifyViaLiveChatPing(
         max_tokens: 1,
       }),
     });
-    // 200 OK মানে ভ্যালিড; 429 মানে ভ্যালিড কিন্তু সাময়িক রেট লিমিট
     if (res.ok || res.status === 429) {
       return { ok: true, headers: res.headers, status: res.status };
     }
@@ -456,13 +576,12 @@ export async function detectApiKeyClient(
     throw new Error('API Key খালি রাখা যাবে না');
   }
 
-  // ১. কাস্টম / যেকোনো নতুন OpenAI-Compatible API সাইটের জন্য
   if (options?.manualProviderId === 'custom' || options?.customBaseUrl?.trim()) {
     let endpoint = (options?.customBaseUrl || '').trim();
     if (!endpoint) {
       throw new Error('কাস্টম API-এর জন্য Base URL (যেমন: https://api.example.com/v1) দিন।');
     }
-    if (!endpoint.endsWith('/chat/completions')) {
+    if (!endpoint.endsWith('/chat/completions') && !endpoint.endsWith('/openai')) {
       endpoint = endpoint.replace(/\/+$/, '') + '/chat/completions';
     }
     const modelName = (options?.customModelName || '').trim() || 'gpt-4o-mini';
@@ -514,7 +633,6 @@ export async function detectApiKeyClient(
     }
   }
 
-  // ২. প্রিফিক্স ও ম্যানুয়াল সিলেকশন অনুযায়ী অগ্রাধিকার নির্ধারণ
   const prioritized = [...PROVIDERS].sort((a, b) => {
     if (options?.manualProviderId && options.manualProviderId !== 'auto') {
       if (a.id === options.manualProviderId) return -1;
@@ -546,7 +664,6 @@ export async function detectApiKeyClient(
       : prioritized;
 
   for (const provider of candidatesToCheck) {
-    // ধাপ ক: /models এন্ডপয়েন্ট দিয়ে দ্রুত যাচাই
     try {
       const url =
         provider.id === 'gemini'
@@ -582,10 +699,9 @@ export async function detectApiKeyClient(
         };
       }
     } catch {
-      // /models ব্যর্থ হলে লাইভ চ্যাট পিং দিয়ে চেষ্টা করবে
+      // fallback to live ping
     }
 
-    // ধাপ খ: /models ব্লক বা CORS থাকলে সরাসরি ১-টোকেন লাইভ চ্যাট পিং দিয়ে যাচাই (OpenAI, SambaNova, HuggingFace-এর জন্য কার্যকর)
     const ping = await verifyViaLiveChatPing(provider, cleanKey);
     if (ping.ok && ping.headers) {
       const stats = extractRateLimitStats(ping.headers, provider);
@@ -610,7 +726,11 @@ export async function detectApiKeyClient(
   );
 }
 
-function getCandidateModelsForSlot(keyItem: KeyEntry, preferredModel?: string): string[] {
+function getCandidateModelsForSlot(
+  keyItem: KeyEntry,
+  preferredModel?: string,
+  pipelineMode: AiPipelineMode = 'auto'
+): string[] {
   if (preferredModel && keyItem.models.includes(preferredModel)) {
     return [preferredModel];
   }
@@ -620,12 +740,29 @@ function getCandidateModelsForSlot(keyItem: KeyEntry, preferredModel?: string): 
       .filter((m) => isSafeGeminiChatModel(m))
       .sort((a, b) => scoreGeminiModel(b) - scoreGeminiModel(a));
 
-    const latestFallbacks = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash'];
+    const latestFallbacks =
+      pipelineMode === 'planner'
+        ? ['gemini-3.5-flash', 'gemini-3.5-pro', 'gemini-3.5-flash-lite']
+        : ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash'];
     const combined = Array.from(new Set([...latestFallbacks, ...safeModels]));
-    return combined.slice(0, 6);
+    return combined.slice(0, 4);
   }
 
-  return keyItem.models.slice(0, 3);
+  if (pipelineMode === 'coder') {
+    const coderFirst = [...keyItem.models].sort((a, b) =>
+      b.toLowerCase().includes('coder') || b.toLowerCase().includes('codestral') ? 1 : -1
+    );
+    return coderFirst.slice(0, 2);
+  }
+
+  if (pipelineMode === 'auditor') {
+    const reasonerFirst = [...keyItem.models].sort((a, b) =>
+      b.toLowerCase().includes('r1') || b.toLowerCase().includes('reasoner') ? 1 : -1
+    );
+    return reasonerFirst.slice(0, 2);
+  }
+
+  return keyItem.models.slice(0, 2);
 }
 
 interface StreamResult {
@@ -641,7 +778,8 @@ async function streamGemini(
   apiKey: string,
   model: string,
   messages: RouterChatMessage[],
-  systemPrompt: string | undefined,
+  systemPrompt: string,
+  temperature: number,
   onDelta: (delta: string) => void,
   shouldStopForRotation: () => boolean,
   signal?: AbortSignal
@@ -679,12 +817,16 @@ async function streamGemini(
     apiKey
   )}`;
 
-  const payload: any = { contents };
-  if (systemPrompt?.trim()) {
-    payload.systemInstruction = {
-      parts: [{ text: systemPrompt.trim() }],
-    };
-  }
+  const payload: any = {
+    contents,
+    systemInstruction: {
+      parts: [{ text: systemPrompt }],
+    },
+    generationConfig: {
+      temperature,
+      topP: 0.85,
+    },
+  };
 
   const res = await fetch(url, {
     method: 'POST',
@@ -793,7 +935,8 @@ async function streamOpenAICompatible(
   apiKey: string,
   model: string,
   messages: RouterChatMessage[],
-  systemPrompt: string | undefined,
+  systemPrompt: string,
+  temperature: number,
   onDelta: (delta: string) => void,
   shouldStopForRotation: () => boolean,
   signal?: AbortSignal,
@@ -809,12 +952,27 @@ async function streamOpenAICompatible(
     };
   }
 
-  const formattedMessages: { role: string; content: string }[] = [];
-  if (systemPrompt?.trim()) {
-    formattedMessages.push({ role: 'system', content: systemPrompt.trim() });
-  }
+  const formattedMessages: { role: string; content: any }[] = [
+    { role: 'system', content: systemPrompt },
+  ];
+
   messages.forEach((m) => {
-    formattedMessages.push({ role: m.role, content: m.content });
+    if (m.mediaData?.base64 && m.mediaData.mimeType.startsWith('image/')) {
+      formattedMessages.push({
+        role: m.role,
+        content: [
+          { type: 'text', text: m.content },
+          {
+            type: 'image_url',
+            image_url: {
+              url: `data:${m.mediaData.mimeType};base64,${m.mediaData.base64}`,
+            },
+          },
+        ],
+      });
+    } else {
+      formattedMessages.push({ role: m.role, content: m.content });
+    }
   });
 
   const headers: Record<string, string> = {
@@ -833,7 +991,8 @@ async function streamOpenAICompatible(
     body: JSON.stringify({
       model,
       messages: formattedMessages,
-      temperature: 0.7,
+      temperature,
+      top_p: 0.85,
       stream: true,
     }),
     signal,
@@ -944,14 +1103,14 @@ async function streamCohere(
   apiKey: string,
   model: string,
   messages: RouterChatMessage[],
-  systemPrompt: string | undefined,
+  systemPrompt: string,
+  temperature: number,
   onDelta: (delta: string) => void,
   signal?: AbortSignal
 ): Promise<StreamResult> {
-  const formattedMessages: { role: string; content: string }[] = [];
-  if (systemPrompt?.trim()) {
-    formattedMessages.push({ role: 'system', content: systemPrompt.trim() });
-  }
+  const formattedMessages: { role: string; content: string }[] = [
+    { role: 'system', content: systemPrompt },
+  ];
   messages.forEach((m) => {
     formattedMessages.push({ role: m.role, content: m.content });
   });
@@ -965,6 +1124,7 @@ async function streamCohere(
     body: JSON.stringify({
       model,
       messages: formattedMessages,
+      temperature,
     }),
     signal,
   });
@@ -999,6 +1159,7 @@ export async function streamChatWithAutoSwitch(params: {
   candidateKeys: KeyEntry[];
   preferredModel?: string;
   systemPrompt?: string;
+  pipelineMode?: AiPipelineMode;
   autoRotationEnabled: boolean;
   runDurationMinutes: number;
   callbacks: StreamCallbacks;
@@ -1008,6 +1169,7 @@ export async function streamChatWithAutoSwitch(params: {
     candidateKeys,
     preferredModel,
     systemPrompt,
+    pipelineMode = 'auto',
     autoRotationEnabled,
     runDurationMinutes,
     callbacks,
@@ -1017,15 +1179,20 @@ export async function streamChatWithAutoSwitch(params: {
     throw { message: 'ড্যাশবোর্ডে কোনো সক্রিয় API Key যুক্ত করা নেই!', failures: [] };
   }
 
-  const hasMedia = messages.some((m) => m.mediaData);
-  const filteredKeys = hasMedia
+  const effectivePrompt = buildEffectiveSystemPrompt(systemPrompt, pipelineMode);
+  const optimalTemp = getOptimalTemperature(pipelineMode);
+  const hasVideoOrPdf = messages.some(
+    (m) => m.mediaData && !m.mediaData.mimeType.startsWith('image/')
+  );
+
+  const filteredKeys = hasVideoOrPdf
     ? candidateKeys.filter((k) => k.providerId === 'gemini')
     : candidateKeys;
 
-  if (hasMedia && filteredKeys.length === 0) {
+  if (hasVideoOrPdf && filteredKeys.length === 0) {
     throw {
       message:
-        'ভিডিও বা ফাইল বিশ্লেষণের জন্য ড্যাশবোর্ডে অন্তত একটি সক্রিয় AI Studio (Gemini) API Key যুক্ত করুন।',
+        'ভিডিও বা PDF বিশ্লেষণের জন্য ড্যাশবোর্ডে অন্তত একটি সক্রিয় AI Studio (Gemini) API Key যুক্ত করুন।',
       failures: [],
     };
   }
@@ -1041,11 +1208,11 @@ export async function streamChatWithAutoSwitch(params: {
   let lastUsedModel = '';
   let didSwitchMidStream = false;
   let handoffCount = 0;
-  const MAX_HANDOFFS = 4;
+  const MAX_HANDOFFS = 3;
 
   for (let i = 0; i < filteredKeys.length; i++) {
     const keyItem = filteredKeys[i];
-    const modelsToTry = getCandidateModelsForSlot(keyItem, preferredModel);
+    const modelsToTry = getCandidateModelsForSlot(keyItem, preferredModel, pipelineMode);
 
     for (const modelToUse of modelsToTry) {
       const currentMessages: RouterChatMessage[] =
@@ -1056,7 +1223,7 @@ export async function streamChatWithAutoSwitch(params: {
               {
                 role: 'user',
                 content:
-                  'Continue generating from the exact character where you stopped above. Do not repeat anything already written, do not add introductory text, just seamlessly finish the remaining code or answer.',
+                  'Continue generating from the exact character where you stopped above. Do not repeat anything already written, do not add introductory text or placeholders, just seamlessly finish the remaining production code or answer.',
               },
             ]
           : messages;
@@ -1081,7 +1248,8 @@ export async function streamChatWithAutoSwitch(params: {
           keyItem.apiKey,
           modelToUse,
           currentMessages,
-          systemPrompt,
+          effectivePrompt,
+          optimalTemp,
           handleDelta,
           shouldStopForRotation,
           callbacks.signal
@@ -1091,7 +1259,8 @@ export async function streamChatWithAutoSwitch(params: {
           keyItem.apiKey,
           modelToUse,
           currentMessages,
-          systemPrompt,
+          effectivePrompt,
+          optimalTemp,
           handleDelta,
           callbacks.signal
         );
@@ -1101,7 +1270,8 @@ export async function streamChatWithAutoSwitch(params: {
           keyItem.apiKey,
           modelToUse,
           currentMessages,
-          systemPrompt,
+          effectivePrompt,
+          optimalTemp,
           handleDelta,
           shouldStopForRotation,
           callbacks.signal,
@@ -1137,7 +1307,7 @@ export async function streamChatWithAutoSwitch(params: {
           didSwitchMidStream = true;
           handoffCount++;
           const nextKey = filteredKeys[i + 1];
-          const nextModel = getCandidateModelsForSlot(nextKey, preferredModel)[0];
+          const nextModel = getCandidateModelsForSlot(nextKey, preferredModel, pipelineMode)[0];
           callbacks.onSwitch?.(
             keyItem.providerName,
             nextKey.providerName,
@@ -1153,7 +1323,7 @@ export async function streamChatWithAutoSwitch(params: {
           didSwitchMidStream = true;
           handoffCount++;
           const nextKey = filteredKeys[i + 1];
-          const nextModel = getCandidateModelsForSlot(nextKey, preferredModel)[0];
+          const nextModel = getCandidateModelsForSlot(nextKey, preferredModel, pipelineMode)[0];
           callbacks.onSwitch?.(
             keyItem.providerName,
             nextKey.providerName,
