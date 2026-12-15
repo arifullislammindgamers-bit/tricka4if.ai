@@ -282,6 +282,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           apiKey: k.apiKey,
           providerId: k.providerId,
           providerName: k.providerName,
+          customBaseUrl: k.customBaseUrl,
           models: k.models,
           supportsMedia: k.supportsMedia,
           lastRotatedAt: k.lastRotatedAt,
