@@ -1,132 +1,113 @@
 import { MediaAttachment } from '../types';
 
-export async function prepareMediaForChat(
+const INLINE_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      const base64 = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
+      if (!base64) {
+        reject(new Error('ফাইল থেকে Base64 ডেটা তৈরি করা যায়নি।'));
+        return;
+      }
+      resolve(base64);
+    };
+    reader.onerror = () => {
+      reject(new Error('ফাইল রিড করতে সমস্যা হয়েছে।'));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadMediaToGeminiFileApi(
   file: File,
-  geminiApiKey?: string
-): Promise<MediaAttachment> {
-  const textExtensions = [
-    '.txt',
-    '.md',
-    '.js',
-    '.ts',
-    '.tsx',
-    '.jsx',
-    '.py',
-    '.html',
-    '.css',
-    '.json',
-    '.csv',
-  ];
-  const isTextFile =
-    file.type.startsWith('text/') ||
-    textExtensions.some((ext) => file.name.toLowerCase().endsWith(ext));
-
-  if (isTextFile && file.size < 500 * 1024) {
-    const textContent = await file.text();
-    return {
-      name: file.name,
-      mimeType: 'text/plain',
-      size: file.size,
-      base64: btoa(unescape(encodeURIComponent(textContent))),
-    };
-  }
-
-  if (file.type.startsWith('image/') && file.size <= 2.5 * 1024 * 1024) {
-    const base64 = await fileToBase64(file);
-    return {
-      name: file.name,
-      mimeType: file.type,
-      size: file.size,
-      base64,
-      previewUrl: URL.createObjectURL(file),
-    };
-  }
-
-  if (!geminiApiKey) {
-    throw new Error(
-      'ভিডিও বা বড় ফাইল আপলোড করতে ড্যাশবোর্ডে অন্তত একটি সক্রিয় AI Studio (Media Engine) API Key যুক্ত থাকতে হবে।'
-    );
-  }
-
+  apiKey: string
+): Promise<string> {
   const startRes = await fetch(
     `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(
-      geminiApiKey
+      apiKey
     )}`,
     {
       method: 'POST',
       headers: {
         'X-Goog-Upload-Protocol': 'resumable',
         'X-Goog-Upload-Command': 'start',
-        'X-Goog-Upload-Header-Content-Length': file.size.toString(),
+        'X-Goog-Upload-Header-Content-Length': String(file.size),
         'X-Goog-Upload-Header-Content-Type': file.type || 'application/octet-stream',
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        file: { display_name: file.name },
+        file: { displayName: file.name },
       }),
     }
   );
 
   if (!startRes.ok) {
-    throw new Error('মিডিয়া সার্ভারে ফাইল আপলোড শুরু করা যায়নি।');
+    throw new Error(`মিডিয়া আপলোড শুরু করা যায়নি (${startRes.status})।`);
   }
 
   const uploadUrl = startRes.headers.get('x-goog-upload-url');
   if (!uploadUrl) {
-    throw new Error('আপলোড লিংক পাওয়া যায়নি।');
+    throw new Error('আপলোড সেশন URL পাওয়া যায়নি।');
   }
 
   const uploadRes = await fetch(uploadUrl, {
     method: 'POST',
     headers: {
-      'Content-Length': file.size.toString(),
-      'X-Goog-Upload-Offset': '0',
       'X-Goog-Upload-Command': 'upload, finalize',
+      'X-Goog-Upload-Offset': '0',
+      'Content-Type': file.type || 'application/octet-stream',
     },
     body: file,
   });
 
   if (!uploadRes.ok) {
-    throw new Error('ভিডিও বা ফাইল আপলোড ব্যর্থ হয়েছে।');
+    throw new Error(`মিডিয়া আপলোড ব্যর্থ হয়েছে (${uploadRes.status})।`);
   }
 
-  const uploadData = await uploadRes.json();
-  const fileUri = uploadData.file?.uri;
-  const fileName = uploadData.file?.name;
-
-  // ভিডিও, অডিও বা বড় PDF প্রসেস হয়ে ACTIVE হওয়া পর্যন্ত অপেক্ষা
-  if (fileName) {
-    for (let i = 0; i < 20; i++) {
-      const checkRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/${fileName}?key=${encodeURIComponent(
-          geminiApiKey
-        )}`
-      );
-      const checkData = await checkRes.json();
-      if (checkData.state === 'ACTIVE') break;
-      if (checkData.state === 'FAILED') throw new Error('সার্ভার ফাইলটি প্রসেস করতে পারেনি।');
-      await new Promise((r) => setTimeout(r, 2000));
-    }
-  }
-
-  return {
-    name: file.name,
-    mimeType: file.type || 'application/octet-stream',
-    size: file.size,
-    fileUri,
-    previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined,
+  const resultJson = (await uploadRes.json()) as {
+    file?: { uri?: string };
   };
+  const fileUri = resultJson.file?.uri;
+  if (!fileUri) {
+    throw new Error('আপলোডকৃত ফাইলের URI পাওয়া যায়নি।');
+  }
+
+  return fileUri;
 }
 
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      const base64 = result.split(',')[1];
-      resolve(base64);
+export async function prepareMediaForChat(
+  file: File,
+  geminiApiKey?: string
+): Promise<MediaAttachment> {
+  const mimeType = file.type || 'application/octet-stream';
+  const isImage = mimeType.startsWith('image/');
+
+  if (isImage || (!mimeType.startsWith('video/') && file.size <= INLINE_MAX_BYTES)) {
+    const base64 = await fileToBase64(file);
+    return {
+      name: file.name,
+      mimeType,
+      size: file.size,
+      base64,
     };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
+  }
+
+  const cleanKey = (geminiApiKey || '').trim();
+  if (!cleanKey) {
+    throw new Error(
+      'বড় ফাইল বা ভিডিও প্রসেস করার জন্য ড্যাশবোর্ডে সক্রিয় Gemini API Key প্রয়োজন।'
+    );
+  }
+
+  const fileUri = await uploadMediaToGeminiFileApi(file, cleanKey);
+  return {
+    name: file.name,
+    mimeType,
+    size: file.size,
+    fileUri,
+  };
 }
