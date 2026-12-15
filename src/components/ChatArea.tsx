@@ -23,14 +23,14 @@ import {
 import { ApiKeyRecord, AppSettings, ChatMessage, MediaAttachment } from '../types';
 import { prepareMediaForChat } from '../utils/mediaUploader';
 import { getOrderedCandidateKeys } from '../utils/rotationManager';
-import { streamChatWithAutoSwitch } from '../utils/aiRouter';
+import { KeyFailureInfo, streamChatWithAutoSwitch } from '../utils/aiRouter';
 
 interface ChatAreaProps {
   messages: ChatMessage[];
   apiKeys: ApiKeyRecord[];
   settings: AppSettings;
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
-  onMarkKeysCooldown: (failedKeyIds: string[]) => Promise<void>;
+  onMarkKeysCooldown: (failures: KeyFailureInfo[]) => Promise<void>;
   onSendMessageComplete: (
     userMsg: ChatMessage,
     assistantMsg: ChatMessage,
@@ -38,7 +38,7 @@ interface ChatAreaProps {
     usage: { promptTokens: number; completionTokens: number; totalTokens: number },
     didRotateByTime: boolean,
     sleptKeyId: string | null,
-    failedKeyIds: string[]
+    failures: KeyFailureInfo[]
   ) => Promise<void>;
 }
 
@@ -78,7 +78,7 @@ const CodeBlock: React.FC<{ children: React.ReactNode; className?: string }> = (
           ) : (
             <Copy className="w-3.5 h-3.5" />
           )}
-          <span>{copied ? 'কপি হয়েছে' : 'Copy Code'}</span>
+          <span>{copied ? 'কপি হয়েছে' : 'Copy Code'}</span>
         </button>
       </div>
       <pre className="p-3.5 overflow-x-auto text-xs font-mono text-gray-200 leading-relaxed">
@@ -121,10 +121,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const now = Date.now();
   const activeAwakeKeys = apiKeys.filter(
-    (k) => k.isActive && (!k.cooldownUntil || k.cooldownUntil <= now)
+    (k) =>
+      k.isActive &&
+      k.sleepReason !== 'exhausted-no-renew' &&
+      (!k.cooldownUntil || k.cooldownUntil <= now)
   );
   const sleepingCount = apiKeys.filter(
-    (k) => k.isActive && k.cooldownUntil && k.cooldownUntil > now
+    (k) =>
+      k.isActive &&
+      k.sleepReason !== 'exhausted-no-renew' &&
+      k.cooldownUntil &&
+      k.cooldownUntil > now
   ).length;
   const allAvailableModels = Array.from(new Set(activeAwakeKeys.flatMap((k) => k.models)));
 
@@ -139,6 +146,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    setSending(false);
+    setPendingUserMsg(null);
+    setStreamingText('');
+    setStreamingMeta(null);
   };
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -153,7 +164,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       const prepared = await prepareMediaForChat(file, geminiKeyObj?.apiKey);
       setAttachment(prepared);
     } catch (err: any) {
-      setErrorBanner(err.message || 'ফাইল প্রসেস করা যায়নি।');
+      setErrorBanner(err.message || 'ফাইল প্রসেস করা যায়নি।');
     } finally {
       setUploadingMedia(false);
       e.target.value = '';
@@ -167,8 +178,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const promptText = (overridePrompt !== undefined ? overridePrompt : input).trim();
     if (!promptText && !attachment) return;
 
-    if (apiKeys.filter((k) => k.isActive).length === 0) {
-      setErrorBanner('চ্যাট শুরু করার আগে API ড্যাশবোর্ডে গিয়ে অন্তত একটি ফ্রি API Key যুক্ত করুন।');
+    if (apiKeys.filter((k) => k.isActive && k.sleepReason !== 'exhausted-no-renew').length === 0) {
+      setErrorBanner('চ্যাট শুরু করার আগে API ড্যাশবোর্ডে গিয়ে অন্তত একটি সক্রিয় API Key যুক্ত করুন।');
       return;
     }
 
@@ -227,25 +238,25 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       if (orderedKeys.length === 0) {
         throw new Error(
           requireMedia
-            ? 'ভিডিও বা ফাইল বিশ্লেষণের জন্য ড্যাশবোর্ডে সক্রিয় ও Awake থাকা Gemini API Key প্রয়োজন।'
-            : 'সবগুলো API Key বর্তমানে Auto-Sleep মোডে আছে। ড্যাশবোর্ড থেকে যেকোনো একটি Wake করুন।'
+            ? 'ভিডিও বা ফাইল বিশ্লেষণের জন্য ড্যাশবোর্ডে সক্রিয় ও Awake থাকা Gemini API Key প্রয়োজন।'
+            : 'সবগুলো API Key বর্তমানে Sleep মোডে আছে বা ক্রেডিট শেষ। ড্যাশবোর্ড থেকে Wake করুন বা নতুন কী দিন।'
         );
       }
 
-      // Fast Mode অন থাকলে আল্ট্রা-ফাস্ট প্রোভাইডার (Groq, Cerebras, Gemini Flash Lite) আগে সাজানো
+      // Fast Mode অন থাকলে আল্ট্রা-ফাস্ট প্রোভাইডার (Groq, Gemini Flash Lite, SambaNova) আগে সাজানো
       const finalOrderedKeys =
         settings.fastMode && !requireMedia
           ? [...orderedKeys].sort((a, b) => {
               const speedRank = (p: string) => {
-                if (p === 'groq' || p === 'cerebras') return 3;
-                if (p === 'gemini' || p === 'sambanova') return 2;
+                if (p === 'groq') return 3;
+                if (p === 'gemini' || p === 'sambanova' || p === 'requesty') return 2;
                 return 1;
               };
               return speedRank(b.providerId) - speedRank(a.providerId);
             })
           : orderedKeys;
 
-      // Fast Mode-এ শেষ ৬টি মেসেজ কনটেক্সট যাবে যাতে রিকোয়েস্ট আরও দ্রুত প্রসেস হয়
+      // Fast Mode-এ শেষ ৬টি মেসেজ কনটেক্সট যাবে যাতে রিকোয়েস্ট আরও দ্রুত প্রসেস হয়
       const contextSlice = settings.fastMode ? -6 : -10;
       const apiMessages = [...messages.slice(contextSlice), userMessage].map((m, idx, arr) => {
         const isLast = idx === arr.length - 1;
@@ -275,6 +286,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           supportsMedia: k.supportsMedia,
           lastRotatedAt: k.lastRotatedAt,
           addedAt: k.addedAt,
+          isRenewable: k.isRenewable,
+          resetIntervalHours: k.resetIntervalHours,
         })),
         preferredModel: settings.selectedModel === 'auto' ? undefined : settings.selectedModel,
         systemPrompt: settings.systemPrompt,
@@ -315,27 +328,35 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       const primarySleptId =
         sleptKeyId || (data.sleptKeyIds && data.sleptKeyIds.length > 0 ? data.sleptKeyIds[0] : null);
 
+      // উত্তর আসার সাথে সাথেই স্পিনার বন্ধ করে UI পরিষ্কার করা
+      setSending(false);
       setPendingUserMsg(null);
       setStreamingText('');
       setStreamingMeta(null);
 
-      await onSendMessageComplete(
+      // ব্যাকগ্রাউন্ডে লোকাল ও ক্লাউড ডাটাবেসে সেভ
+      onSendMessageComplete(
         userMessage,
         assistantMessage,
         data.usedKeyId,
         data.usage || { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
         didRotateByTime || Boolean(data.sleptKeyIds?.length),
         primarySleptId,
-        data.failedKeyIds || []
-      );
+        data.failures || []
+      ).catch(() => {});
     } catch (err: any) {
       clearTimeout(connectionWatchdog);
+      setSending(false);
+      setPendingUserMsg(null);
+      setStreamingText('');
+      setStreamingMeta(null);
+
       if (err.name === 'AbortError') {
         if (latestStreamedText.trim().length > 0) {
           const stoppedAssistantMsg: ChatMessage = {
             id: `msg_${Date.now()}_a`,
             role: 'assistant',
-            content: latestStreamedText + '\n\n*(জেনারেশন থামানো হয়েছে)*',
+            content: latestStreamedText + '\n\n*(জেনারেশন থামানো হয়েছে)*',
             timestamp: Date.now(),
             meta: {
               provider: latestProvider || 'TRICK A4IF',
@@ -345,7 +366,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             },
           };
           const fallbackKeyId = activeAwakeKeys[0]?.id || apiKeys[0]?.id || '';
-          await onSendMessageComplete(
+          onSendMessageComplete(
             userMessage,
             stoppedAssistantMsg,
             fallbackKeyId,
@@ -357,23 +378,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             false,
             null,
             []
-          );
+          ).catch(() => {});
         } else if (!hasReceivedFirstChunk) {
           setErrorBanner(
-            'রেসপন্স ধীর হওয়ায় Fast Mode রিকোয়েস্টটি থামিয়েছে। আবার সেন্ড করুন বা ড্যাশবোর্ডে আরও API Key যুক্ত করুন।'
+            'রেসপন্স ধীর হওয়ায় Fast Mode রিকোয়েস্টটি থামিয়েছে। আবার সেন্ড করুন বা ড্যাশবোর্ডে আরও API Key যুক্ত করুন।'
           );
           setInput(promptText);
         }
       } else {
-        if (err.failedKeyIds?.length > 0) {
-          await onMarkKeysCooldown(err.failedKeyIds);
+        if (err.failures?.length > 0) {
+          onMarkKeysCooldown(err.failures).catch(() => {});
         }
-        setErrorBanner(err.message || 'সমস্যা হয়েছে, আবার চেষ্টা করুন।');
+        setErrorBanner(err.message || 'সমস্যা হয়েছে, আবার চেষ্টা করুন।');
         setInput(promptText);
       }
-      setPendingUserMsg(null);
-      setStreamingText('');
-      setStreamingMeta(null);
     } finally {
       setSending(false);
       abortControllerRef.current = null;
@@ -436,7 +454,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       )}
 
-      {/* মেসেজ লিস্ট এরিয়া */}
+      {/* মেসেজ লিস্ট এরিয়া */}
       <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-5">
         <div className="max-w-3xl mx-auto space-y-5">
           {displayMessages.length === 0 && !sending ? (
@@ -470,7 +488,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   <Code2 className="w-4 h-4 text-cyan-400" />
                   <div className="text-xs font-semibold text-white">ফুল কোড লিখুন</div>
                   <div className="text-[11px] text-gray-400">
-                    রেসপন্সিভ ওয়েব পেজ বা স্ক্রিপ্ট তৈরি করুন
+                    রেসপন্সিভ ওয়েব পেজ বা স্ক্রিপ্ট তৈরি করুন
                   </div>
                 </button>
 
@@ -491,7 +509,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   onClick={() =>
                     handleSend(
                       undefined,
-                      'আমাকে ইউটিউব ও ফেসবুকের জন্য ৫টি ভাইরাল টেক ভিডিও আইডিয়া ও স্ক্রিপ্ট দাও।'
+                      'আমাকে ইউটিউব ও ফেসবুকের জন্য ৫টি ভাইরাল টেক ভিডিও আইডিয়া ও স্ক্রিপ্ট দাও।'
                     )
                   }
                   className="p-3.5 rounded-2xl bg-[#16181d] hover:bg-[#1d2027] border border-[#262932] transition space-y-1.5"
