@@ -1,4 +1,4 @@
-import { ApiKeyRecord } from '../types';
+import { ApiKeyRecord } from './types';
 
 export interface HarvestedFreeNode {
   id: string;
@@ -99,7 +99,7 @@ export async function harvestFreeAiNodesFromInternet(): Promise<{
         .slice(0, 30);
     }
   } catch {
-    // Network error ignored safely
+    // Ignore network errors
   }
 
   for (const src of KEYLESS_FREE_SOURCES) {
