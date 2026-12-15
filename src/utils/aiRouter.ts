@@ -5,6 +5,8 @@ interface ProviderConfig {
   authHeader: (key: string) => Record<string, string>;
   parseModels: (data: any) => string[];
   supportsMedia: boolean;
+  defaultRenewable: boolean;
+  defaultResetHours: number;
 }
 
 export interface KeyEntry {
@@ -16,6 +18,14 @@ export interface KeyEntry {
   supportsMedia: boolean;
   lastRotatedAt?: number;
   addedAt?: number;
+  isRenewable?: boolean;
+  resetIntervalHours?: number;
+}
+
+export interface KeyFailureInfo {
+  keyId: string;
+  reason: 'rate-limit' | 'exhausted-no-renew';
+  resetAt: number | null;
 }
 
 export interface RouterChatMessage {
@@ -85,24 +95,108 @@ const PROVIDERS: ProviderConfig[] = [
       return validChatModels.sort((a: string, b: string) => scoreGeminiModel(b) - scoreGeminiModel(a));
     },
     supportsMedia: true,
+    defaultRenewable: true,
+    defaultResetHours: 24,
   },
   {
-    id: 'nvidia',
-    name: 'NVIDIA NIM',
-    modelsUrl: 'https://integrate.api.nvidia.com/v1/models',
+    id: 'requesty',
+    name: 'Requesty AI',
+    modelsUrl: 'https://router.requesty.ai/v1/models',
+    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
+    parseModels: (data) => {
+      const list = (data.data || []).map((m: any) => m.id);
+      return list.length > 0 ? list.slice(0, 35) : ['coding/gemini-2.5-flash', 'openai/gpt-4o-mini'];
+    },
+    supportsMedia: false,
+    defaultRenewable: true,
+    defaultResetHours: 24,
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek Official',
+    modelsUrl: 'https://api.deepseek.com/models',
+    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
+    parseModels: (data) => {
+      const list = (data.data || []).map((m: any) => m.id);
+      return list.length > 0 ? list : ['deepseek-flash', 'deepseek-v4-pro'];
+    },
+    supportsMedia: false,
+    defaultRenewable: false,
+    defaultResetHours: 0,
+  },
+  {
+    id: 'groq',
+    name: 'Groq Cloud',
+    modelsUrl: 'https://api.groq.com/openai/v1/models',
+    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
+    parseModels: (data) =>
+      (data.data || [])
+        .map((m: any) => m.id)
+        .filter((id: string) => !id.toLowerCase().includes('whisper'))
+        .sort((a: string) => (a.includes('llama-3.3-70b') ? -1 : 1)),
+    supportsMedia: false,
+    defaultRenewable: true,
+    defaultResetHours: 24,
+  },
+  {
+    id: 'mistral',
+    name: 'Mistral AI',
+    modelsUrl: 'https://api.mistral.ai/v1/models',
+    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
+    parseModels: (data) => (data.data || []).map((m: any) => m.id),
+    supportsMedia: false,
+    defaultRenewable: true,
+    defaultResetHours: 24,
+  },
+  {
+    id: 'chutes',
+    name: 'Chutes AI',
+    modelsUrl: 'https://llm.chutes.ai/v1/models',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
       const list = (data.data || []).map((m: any) => m.id);
       return list.length > 0
-        ? list.slice(0, 35)
-        : [
-            'deepseek-ai/deepseek-r1',
-            'qwen/qwen2.5-coder-32b-instruct',
-            'meta/llama-3.3-70b-instruct',
-            'nvidia/llama-3.1-nemotron-70b-instruct',
-          ];
+        ? list.slice(0, 30)
+        : ['deepseek-ai/DeepSeek-R1', 'Qwen/Qwen2.5-Coder-32B-Instruct'];
     },
     supportsMedia: false,
+    defaultRenewable: true,
+    defaultResetHours: 24,
+  },
+  {
+    id: 'sambanova',
+    name: 'SambaNova Cloud',
+    modelsUrl: 'https://api.sambanova.ai/v1/models',
+    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
+    parseModels: (data) => (data.data || []).map((m: any) => m.id),
+    supportsMedia: false,
+    defaultRenewable: true,
+    defaultResetHours: 24,
+  },
+  {
+    id: 'cohere',
+    name: 'Cohere AI',
+    modelsUrl: 'https://api.cohere.com/v1/models',
+    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
+    parseModels: (data) => (data.models || []).map((m: any) => m.name),
+    supportsMedia: false,
+    defaultRenewable: true,
+    defaultResetHours: 24,
+  },
+  {
+    id: 'huggingface',
+    name: 'Hugging Face',
+    modelsUrl: 'https://huggingface.co/api/whoami-v2',
+    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
+    parseModels: () => [
+      'Qwen/Qwen2.5-Coder-32B-Instruct',
+      'Qwen/Qwen2.5-72B-Instruct',
+      'deepseek-ai/DeepSeek-R1-Distill-Qwen-32B',
+      'mistralai/Mistral-7B-Instruct-v0.3',
+    ],
+    supportsMedia: false,
+    defaultRenewable: false,
+    defaultResetHours: 0,
   },
   {
     id: 'github',
@@ -118,133 +212,90 @@ const PROVIDERS: ProviderConfig[] = [
         : ['gpt-4o', 'gpt-4o-mini', 'Meta-Llama-3.1-70B-Instruct', 'Phi-3.5-MoE-instruct'];
     },
     supportsMedia: false,
+    defaultRenewable: true,
+    defaultResetHours: 24,
   },
   {
-    id: 'groq',
-    name: 'Groq Cloud',
-    modelsUrl: 'https://api.groq.com/openai/v1/models',
-    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) =>
-      (data.data || [])
-        .map((m: any) => m.id)
-        .filter((id: string) => !id.toLowerCase().includes('whisper'))
-        .sort((a: string) => (a.includes('llama-3.3-70b') ? -1 : 1)),
-    supportsMedia: false,
-  },
-  {
-    id: 'chutes',
-    name: 'Chutes AI',
-    modelsUrl: 'https://llm.chutes.ai/v1/models',
-    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) => {
-      const list = (data.data || []).map((m: any) => m.id);
-      return list.length > 0
-        ? list.slice(0, 30)
-        : ['deepseek-ai/DeepSeek-R1', 'Qwen/Qwen2.5-Coder-32B-Instruct'];
-    },
-    supportsMedia: false,
-  },
-  {
-    id: 'cerebras',
-    name: 'Cerebras AI',
-    modelsUrl: 'https://api.cerebras.ai/v1/models',
-    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) => (data.data || []).map((m: any) => m.id),
-    supportsMedia: false,
-  },
-  {
-    id: 'mistral',
-    name: 'Mistral AI',
-    modelsUrl: 'https://api.mistral.ai/v1/models',
-    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) => (data.data || []).map((m: any) => m.id),
-    supportsMedia: false,
-  },
-  {
-    id: 'sambanova',
-    name: 'SambaNova Cloud',
-    modelsUrl: 'https://api.sambanova.ai/v1/models',
-    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) => (data.data || []).map((m: any) => m.id),
-    supportsMedia: false,
-  },
-  {
-    id: 'zhipu',
-    name: 'Zhipu AI (GLM)',
-    modelsUrl: 'https://open.bigmodel.cn/api/paas/v4/models',
-    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: () => ['glm-4-flash', 'glm-4-flashx', 'glm-z1-flash'],
-    supportsMedia: false,
-  },
-  {
-    id: 'cohere',
-    name: 'Cohere AI',
-    modelsUrl: 'https://api.cohere.com/v1/models',
-    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) => (data.models || []).map((m: any) => m.name),
-    supportsMedia: false,
-  },
-  {
-    id: 'huggingface',
-    name: 'Hugging Face',
-    modelsUrl: 'https://huggingface.co/api/whoami-v2',
+    id: 'openrouter',
+    name: 'OpenRouter Free',
+    modelsUrl: 'https://openrouter.ai/api/v1/auth/key',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: () => [
-      'Qwen/Qwen2.5-Coder-32B-Instruct',
-      'Qwen/Qwen2.5-72B-Instruct',
-      'deepseek-ai/DeepSeek-R1-Distill-Qwen-32B',
-      'mistralai/Mistral-7B-Instruct-v0.3',
+      'deepseek/deepseek-r1:free',
+      'deepseek/deepseek-chat-v3-0324:free',
+      'qwen/qwen-2.5-coder-32b-instruct:free',
+      'meta-llama/llama-3.3-70b-instruct:free',
+      'google/gemma-3-27b-it:free',
     ],
     supportsMedia: false,
+    defaultRenewable: true,
+    defaultResetHours: 24,
   },
   {
-    id: 'pollinations',
-    name: 'Pollinations AI',
-    modelsUrl: 'https://text.pollinations.ai/models',
-    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) => {
-      const list = Array.isArray(data)
-        ? data.map((m: any) => m.name || m.id).filter(Boolean)
-        : [];
-      return list.length > 0 ? list : ['openai', 'qwen-coder', 'deepseek', 'mistral'];
-    },
-    supportsMedia: false,
-  },
-  {
-    id: 'llm7',
-    name: 'LLM7.io',
-    modelsUrl: 'https://api.llm7.io/v1/models',
+    id: 'deepinfra',
+    name: 'DeepInfra',
+    modelsUrl: 'https://api.deepinfra.com/v1/openai/models',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
       const list = (data.data || []).map((m: any) => m.id);
-      return list.length > 0 ? list : ['gpt-4o-mini', 'deepseek-r1', 'qwen2.5-coder-32b-instruct'];
+      const preferred = [
+        'Qwen/Qwen2.5-Coder-32B-Instruct',
+        'meta-llama/Llama-3.3-70B-Instruct',
+        'deepseek-ai/DeepSeek-R1',
+      ];
+      const availablePreferred = preferred.filter((p) => list.includes(p));
+      return availablePreferred.length > 0 ? availablePreferred : list.slice(0, 25);
     },
     supportsMedia: false,
-  },
-  {
-    id: 'ollama',
-    name: 'Ollama Local',
-    modelsUrl: 'http://localhost:11434/api/tags',
-    authHeader: () => ({}),
-    parseModels: (data) => (data.models || []).map((m: any) => m.name),
-    supportsMedia: false,
+    defaultRenewable: false,
+    defaultResetHours: 0,
   },
 ];
 
 const OPENAI_COMPATIBLE_ENDPOINTS: Record<string, string> = {
-  nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions',
-  github: 'https://models.inference.ai.azure.com/chat/completions',
+  requesty: 'https://router.requesty.ai/v1/chat/completions',
+  deepseek: 'https://api.deepseek.com/chat/completions',
   groq: 'https://api.groq.com/openai/v1/chat/completions',
-  chutes: 'https://llm.chutes.ai/v1/chat/completions',
-  cerebras: 'https://api.cerebras.ai/v1/chat/completions',
   mistral: 'https://api.mistral.ai/v1/chat/completions',
+  chutes: 'https://llm.chutes.ai/v1/chat/completions',
   sambanova: 'https://api.sambanova.ai/v1/chat/completions',
-  zhipu: 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
   huggingface: 'https://router.huggingface.co/v1/chat/completions',
-  pollinations: 'https://text.pollinations.ai/openai',
-  llm7: 'https://api.llm7.io/v1/chat/completions',
-  ollama: 'http://localhost:11434/v1/chat/completions',
+  github: 'https://models.inference.ai.azure.com/chat/completions',
+  openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+  deepinfra: 'https://api.deepinfra.com/v1/openai/chat/completions',
 };
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// API Response Headers থেকে রিসেট টাইমস্ট্যাম্প পার্স করা
+function parseHeaderResetTime(headers: Headers, fallbackHours: number): number {
+  const retryAfter = headers.get('retry-after');
+  if (retryAfter) {
+    const secs = Number(retryAfter);
+    if (!Number.isNaN(secs) && secs > 0) return Date.now() + secs * 1000;
+  }
+  const resetHeader =
+    headers.get('x-ratelimit-reset-requests') ||
+    headers.get('x-ratelimit-reset-tokens') ||
+    headers.get('x-ratelimit-reset');
+
+  if (resetHeader) {
+    const num = Number(resetHeader);
+    if (!Number.isNaN(num)) {
+      if (num > 1e12) return num; // ms timestamp
+      if (num > 1e9) return num * 1000; // unix seconds
+      return Date.now() + num * 1000; // relative seconds
+    }
+    const hourMatch = resetHeader.match(/(\d+)h/);
+    const minMatch = resetHeader.match(/(\d+)m/);
+    if (hourMatch || minMatch) {
+      const h = hourMatch ? parseInt(hourMatch[1], 10) : 0;
+      const m = minMatch ? parseInt(minMatch[1], 10) : 0;
+      return Date.now() + (h * 3600 + m * 60) * 1000;
+    }
+  }
+  return Date.now() + (fallbackHours || 24) * 3600 * 1000;
+}
 
 export async function detectApiKeyClient(apiKey: string) {
   const cleanKey = (apiKey || '').trim();
@@ -253,23 +304,27 @@ export async function detectApiKeyClient(apiKey: string) {
   }
 
   const prioritized = [...PROVIDERS].sort((a, b) => {
-    if (cleanKey === 'ollama-local' && a.id === 'ollama') return -1;
-    if (cleanKey.startsWith('AIza') && a.id === 'gemini') return -1;
-    if (cleanKey.startsWith('nvapi-') && a.id === 'nvidia') return -1;
-    if ((cleanKey.startsWith('ghp_') || cleanKey.startsWith('github_pat_')) && a.id === 'github')
-      return -1;
-    if (cleanKey.startsWith('gsk_') && a.id === 'groq') return -1;
-    if (cleanKey.startsWith('cpk_') && a.id === 'chutes') return -1;
-    if (cleanKey.startsWith('csk-') && a.id === 'cerebras') return -1;
-    if (cleanKey.startsWith('hf_') && a.id === 'huggingface') return -1;
-    if (cleanKey.startsWith('plln_') && a.id === 'pollinations') return -1;
-    if (cleanKey.includes('.') && cleanKey.length > 40 && a.id === 'zhipu') return -1;
-    return 0;
+    const getPriority = (pId: string) => {
+      if ((cleanKey.startsWith('AIza') || cleanKey.startsWith('AQ.')) && pId === 'gemini')
+        return 100;
+      if (cleanKey.startsWith('rqsty-') && pId === 'requesty') return 100;
+      if (cleanKey.startsWith('sk-or-v1-') && pId === 'openrouter') return 100;
+      if (cleanKey.startsWith('sk-') && !cleanKey.startsWith('sk-or-') && pId === 'deepseek')
+        return 95;
+      if (cleanKey.startsWith('gsk_') && pId === 'groq') return 100;
+      if (cleanKey.startsWith('mstrl_') && pId === 'mistral') return 100;
+      if (cleanKey.startsWith('cpk_') && pId === 'chutes') return 100;
+      if (cleanKey.startsWith('hf_') && pId === 'huggingface') return 100;
+      if ((cleanKey.startsWith('ghp_') || cleanKey.startsWith('github_pat_')) && pId === 'github')
+        return 100;
+      if (UUID_REGEX.test(cleanKey) && pId === 'sambanova') return 100;
+      if (/^[a-zA-Z0-9]{40}$/.test(cleanKey) && pId === 'cohere') return 100;
+      return 0;
+    };
+    return getPriority(b.id) - getPriority(a.id);
   });
 
   for (const provider of prioritized) {
-    if (provider.id === 'ollama' && cleanKey !== 'ollama-local') continue;
-
     try {
       const url =
         provider.id === 'gemini'
@@ -294,6 +349,8 @@ export async function detectApiKeyClient(apiKey: string) {
             providerName: provider.name,
             models,
             supportsMedia: provider.supportsMedia,
+            defaultRenewable: provider.defaultRenewable,
+            defaultResetHours: provider.defaultResetHours,
           };
         }
       }
@@ -302,14 +359,9 @@ export async function detectApiKeyClient(apiKey: string) {
     }
   }
 
-  throw new Error(
-    cleanKey === 'ollama-local'
-      ? 'আপনার ল্যাপটপে Ollama চালু নেই অথবা কোনো মডেল ডাউনলোড করা নেই।'
-      : 'API Key-টি ভ্যালিড নয় অথবা সাপোর্টেড ফ্রি প্রোভাইডারের সাথে মেলেনি।'
-  );
+  throw new Error('API Key-টি ভ্যালিড নয় অথবা সাপোর্টেড ১২টি ফ্রি প্রোভাইডারের সাথে মেলেনি।');
 }
 
-// লেটেস্ট ৩.৫ এবং অটো-ডিটেক্টেড সব চ্যাট মডেলের অগ্রাধিকার তালিকা
 function getCandidateModelsForSlot(keyItem: KeyEntry, preferredModel?: string): string[] {
   if (preferredModel && keyItem.models.includes(preferredModel)) {
     return [preferredModel];
@@ -334,6 +386,7 @@ interface StreamResult {
   interruptedBy: 'none' | 'time_limit' | 'max_tokens' | 'error';
   errorStatus?: number;
   errorMessage?: string;
+  headerResetAt?: number;
 }
 
 async function streamGemini(
@@ -406,6 +459,7 @@ async function streamGemini(
       interruptedBy: 'error',
       errorStatus: res.status,
       errorMessage: errMsg,
+      headerResetAt: parseHeaderResetTime(res.headers, 24),
     };
   }
 
@@ -514,12 +568,19 @@ async function streamOpenAICompatible(
     formattedMessages.push({ role: m.role, content: m.content });
   });
 
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${apiKey}`,
+  };
+
+  if (providerId === 'openrouter' || providerId === 'requesty') {
+    headers['HTTP-Referer'] = window.location.origin;
+    headers['X-Title'] = 'TRICK A4IF AI Studio';
+  }
+
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(apiKey && apiKey !== 'ollama-local' ? { Authorization: `Bearer ${apiKey}` } : {}),
-    },
+    headers,
     body: JSON.stringify({
       model,
       messages: formattedMessages,
@@ -543,6 +604,7 @@ async function streamOpenAICompatible(
       interruptedBy: 'error',
       errorStatus: res.status,
       errorMessage: errMsg,
+      headerResetAt: parseHeaderResetTime(res.headers, 24),
     };
   }
 
@@ -666,6 +728,7 @@ async function streamCohere(
       interruptedBy: 'error',
       errorStatus: res.status,
       errorMessage: data.message || 'Cohere API Error',
+      headerResetAt: parseHeaderResetTime(res.headers, 24),
     };
   }
 
@@ -702,7 +765,7 @@ export async function streamChatWithAutoSwitch(params: {
   } = params;
 
   if (!candidateKeys || candidateKeys.length === 0) {
-    throw { message: 'ড্যাশবোর্ডে কোনো সক্রিয় API Key যুক্ত করা নেই!', failedKeyIds: [] };
+    throw { message: 'ড্যাশবোর্ডে কোনো সক্রিয় API Key যুক্ত করা নেই!', failures: [] };
   }
 
   const hasMedia = messages.some((m) => m.mediaData);
@@ -714,13 +777,13 @@ export async function streamChatWithAutoSwitch(params: {
     throw {
       message:
         'ভিডিও বা ফাইল বিশ্লেষণের জন্য ড্যাশবোর্ডে অন্তত একটি সক্রিয় AI Studio (Gemini) API Key যুক্ত করুন।',
-      failedKeyIds: [],
+      failures: [],
     };
   }
 
   const runLimitMs = (runDurationMinutes || 90) * 60 * 1000;
   const errors: string[] = [];
-  const failedKeyIds: string[] = [];
+  const failures: KeyFailureInfo[] = [];
   const sleptKeyIds: string[] = [];
 
   let combinedReply = '';
@@ -814,7 +877,7 @@ export async function streamChatWithAutoSwitch(params: {
           usedModel: lastUsedModel || modelToUse,
           switched: didSwitchMidStream || lastUsedKey.id !== filteredKeys[0].id,
           sleptKeyIds,
-          failedKeyIds,
+          failures,
         };
       }
 
@@ -853,16 +916,26 @@ export async function streamChatWithAutoSwitch(params: {
 
       if (stepResult.interruptedBy === 'error') {
         errors.push(`${keyItem.providerName} (${modelToUse}): ${stepResult.errorMessage}`);
-        // ৪০০ বা ৪০৪ হলে ওই একই কী-এর পরের মডেল ট্রাই করবে
         if (stepResult.errorStatus === 400 || stepResult.errorStatus === 404) {
           continue;
         }
-        if (
-          stepResult.errorStatus === 429 ||
-          stepResult.errorStatus === 402 ||
-          stepResult.errorStatus === 403
-        ) {
-          failedKeyIds.push(keyItem.id);
+        // 402 = এককালীন ব্যালেন্স/ক্রেডিট শেষ (কখনো রিনিউ হবে না)
+        if (stepResult.errorStatus === 402 || keyItem.isRenewable === false) {
+          failures.push({
+            keyId: keyItem.id,
+            reason: 'exhausted-no-renew',
+            resetAt: null,
+          });
+          break;
+        }
+        // 429 / 403 = সাময়িক কোটা শেষ (নির্দিষ্ট ঘণ্টা পর রিসেট হবে)
+        if (stepResult.errorStatus === 429 || stepResult.errorStatus === 403) {
+          const fallbackHours = keyItem.resetIntervalHours || 24;
+          failures.push({
+            keyId: keyItem.id,
+            reason: 'rate-limit',
+            resetAt: stepResult.headerResetAt || Date.now() + fallbackHours * 3600 * 1000,
+          });
           break;
         }
       }
@@ -877,7 +950,7 @@ export async function streamChatWithAutoSwitch(params: {
         usedModel: lastUsedModel,
         switched: didSwitchMidStream || lastUsedKey.id !== filteredKeys[0].id,
         sleptKeyIds,
-        failedKeyIds,
+        failures,
       };
     }
   }
@@ -885,6 +958,6 @@ export async function streamChatWithAutoSwitch(params: {
   throw {
     message: errors[0] || 'সবগুলো যুক্ত করা API Key-এর লিমিট শেষ বা সাময়িক ত্রুটি দেখা দিয়েছে।',
     details: errors,
-    failedKeyIds,
+    failures,
   };
 }
