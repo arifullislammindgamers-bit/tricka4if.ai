@@ -49,33 +49,24 @@ export function doesContentMatchExtension(
   if (!extension || !Object.prototype.hasOwnProperty.call(EXTENSION_TO_MIMES, extension)) {
     return false;
   }
-  return EXTENSION_TO_MIMES[extension].includes(detectedType);
+  const allowed = EXTENSION_TO_MIMES[extension];
+  return allowed ? allowed.includes(detectedType) : false;
 }
 
-/**
- * Normalizes a client-supplied filename for display/metadata only.
- * Never use this directly as an un-keyed storage path; pair with generateServerStorageId().
- */
 export function normalizeSafeFilename(rawFilename: string): string {
   if (typeof rawFilename !== 'string' || rawFilename.length === 0) {
     return 'file.bin';
   }
 
-  // Strip null bytes and split on both Windows (\) and POSIX (/) separators
   const withoutNulls = rawFilename.replace(/\0/g, '');
   const segments = withoutNulls.split(/[\\/]+/);
-  let base = segments[segments.length - 1] ?? '';
+  const rawLastSegment = segments.length > 0 ? segments[segments.length - 1] : '';
+  let base = typeof rawLastSegment === 'string' ? rawLastSegment : '';
 
-  // Normalize Unicode to NFC to prevent homoglyph/combining anomalies
   base = base.normalize('NFC');
-
-  // Remove ASCII control chars (0x00-0x1F, 0x7F) and Unicode C1 control chars (0x80-0x9F)
   base = base.replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
-
-  // Neutralize traversal tokens and leading dots
   base = base.replace(/\.\.+/g, '_').replace(/^\.+/, '');
 
-  // Extract valid extension if present
   const lower = base.toLowerCase();
   const dotIdx = lower.lastIndexOf('.');
   let ext = '';
@@ -89,7 +80,6 @@ export function normalizeSafeFilename(rawFilename: string): string {
     }
   }
 
-  // Keep safe characters in stem
   stem = stem
     .replace(/[^A-Za-z0-9._ -]/g, '_')
     .replace(/\s+/g, '_')
