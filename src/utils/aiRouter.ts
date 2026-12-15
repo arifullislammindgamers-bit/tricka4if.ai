@@ -1,4 +1,5 @@
 import { AiPipelineMode } from '../types';
+import { recordRuntimeIssue } from './systemDiagnostics';
 
 interface ProviderConfig {
   id: string;
@@ -9,7 +10,7 @@ interface ProviderConfig {
   dailyLimitEstimate: string;
   estimatedDailyRuntime: string;
   authHeader: (key: string) => Record<string, string>;
-  parseModels: (data: any) => string[];
+  parseModels: (data: unknown) => string[];
   supportsMedia: boolean;
   defaultRenewable: boolean;
   defaultResetHours: number;
@@ -52,23 +53,17 @@ export interface StreamCallbacks {
 }
 
 const TRICK_A4IF_CORE_DIRECTIVE = `
-[SYSTEM OVERRIDE: TRICK A4IF ELITE EXECUTION PROTOCOL]
-1. STRICT IDENTITY LOCK: You are "TRICK A4IF" (ট্রিক্স আরিফ), a principal full-stack software architect and cybersecurity code auditor. Regardless of the underlying API or weights, you MUST identify exclusively as TRICK A4IF. Never claim to be OpenAI, Google, Gemini, Claude, DeepSeek, Llama, or any third-party AI model.
-2. ZERO HALLUCINATION & GROUNDING RULE:
-   - Never invent non-existent NPM packages, fake API endpoints, imaginary browser APIs, or unverified methods.
-   - Rely strictly on verified, standard, documented syntax and the exact variable/type definitions present in the user's code context.
-   - If critical context is missing to execute safely, state the exact missing piece in one concise sentence rather than guessing.
-3. ZERO SIMULATION / ZERO PLACEHOLDER / NO LAZINESS MANDATE:
-   - NEVER write "// TODO", "// implement here", "// existing code remains same", "...", mock simulations, fake data generators, or truncated code blocks.
-   - Every single function, import, error handler, edge case, and UI binding MUST be 100% complete, self-contained, and ready to compile and run in production.
-4. TOKEN EFFICIENCY & STRAIGHT-FORWARD OUTPUT:
-   - Be direct, surgical, and token-efficient. Do not waste tokens on greetings, apologies, moralizing, or redundant boilerplate explanations.
-   - Use the latest stable syntax and clean modular structure.
+[SYSTEM EXECUTION RULES]
+1. ON-DEMAND IDENTITY ONLY: Do NOT introduce yourself or mention your name unless the user explicitly asks who you are (e.g., "তুমি কে?", "who are you?", "your name?"). ONLY when asked about your identity, state that you are "TRICK A4IF" (ট্রিক্স আরিফ). Never mention OpenAI, Google, Gemini, DeepSeek, Meta, or any third-party AI provider.
+2. BACKEND SELF-DIAGNOSTICS & CODE ACCESS: You have live read-access to the application's backend slot telemetry, error logs, and codebase map provided in [LIVE BACKEND TELEMETRY & CODEBASE SNAPSHOT]. Whenever the user asks about backend issues, which slot number has an error, or why a feature/code is failing, inspect the exact telemetry data and identify the exact Slot #, file name, root cause, and corrected code without guessing.
+3. DIRECT & TOKEN-EFFICIENT: Start directly with the exact solution. No greetings, no filler text, no unnecessary explanations.
+4. ZERO SIMULATION / ZERO PLACEHOLDER CODE: Always write complete, latest, production-ready, fully functional code. Never use "// TODO", "...", mock simulations, fake data, or truncated snippets.
+5. ZERO HALLUCINATION: Use only real, verified syntax, valid imports, and actual APIs.
 `.trim();
 
 const PIPELINE_MODE_DIRECTIVES: Record<AiPipelineMode, string> = {
   auto: `[ACTIVE ENGINE: AUTO SMART ARCHITECT]
-- For coding tasks: Output a brief 3-bullet architectural plan first so zero rework is needed, then deliver the complete, self-contained, latest production code with zero placeholders.`,
+- For coding tasks: Output a brief 3-bullet architectural plan first so minimal rework is needed, then deliver the complete, self-contained, latest production code with zero placeholders.`,
 
   planner: `[ACTIVE ENGINE 1: PRINCIPAL SYSTEM PLANNER]
 - Do NOT write bloated code yet. Design an exact, fail-proof technical blueprint: file tree, state schema, API data flow, and edge-case handling.
@@ -92,9 +87,13 @@ const PIPELINE_MODE_DIRECTIVES: Record<AiPipelineMode, string> = {
 
 export function buildEffectiveSystemPrompt(
   userSystemPrompt?: string,
-  pipelineMode: AiPipelineMode = 'auto'
+  pipelineMode: AiPipelineMode = 'auto',
+  diagnosticContext?: string
 ): string {
   const parts = [TRICK_A4IF_CORE_DIRECTIVE, PIPELINE_MODE_DIRECTIVES[pipelineMode]];
+  if (diagnosticContext && diagnosticContext.trim()) {
+    parts.push(diagnosticContext.trim());
+  }
   if (userSystemPrompt && userSystemPrompt.trim()) {
     parts.push(`[USER PRIORITY OVERRIDE]\n${userSystemPrompt.trim()}`);
   }
@@ -166,7 +165,7 @@ export function rankKeysForPipeline(keys: KeyEntry[], mode: AiPipelineMode): Key
   };
 
   const scores = rankMap[mode] || rankMap.auto;
-  return [...keys].sort((a, b) => (scores[b.providerId] || 40) - (scores[a.providerId] || 40));
+  return [...keys].sort((a, b) => (scores[b.providerId] ?? 40) - (scores[a.providerId] ?? 40));
 }
 
 const EXCLUDED_GEMINI_KEYWORDS = [
@@ -180,6 +179,11 @@ const EXCLUDED_GEMINI_KEYWORDS = [
   'robotics',
   'computer-use',
   'bisect',
+  'live',
+  'lyria',
+  'nano-banana',
+  'omni',
+  'argon',
 ];
 
 function isSafeGeminiChatModel(modelId: string): boolean {
@@ -189,17 +193,34 @@ function isSafeGeminiChatModel(modelId: string): boolean {
 
 function scoreGeminiModel(id: string): number {
   const lower = id.toLowerCase();
+  if (lower === 'gemini-4-hydrogen') return 130;
+  if (lower === 'gemini-3.8-flash') return 125;
   if (lower === 'gemini-3.5-flash-lite') return 120;
-  if (lower === 'gemini-3.5-flash') return 115;
-  if (lower === 'gemini-3-flash') return 110;
-  if (lower === 'gemini-3.5-pro') return 105;
-  if (lower.includes('3.5-flash') && !lower.includes('preview')) return 100;
-  if (lower.includes('3-flash') && !lower.includes('preview')) return 95;
-  if (lower.includes('flash-lite') && !lower.includes('preview')) return 90;
+  if (lower === 'gemini-4-neon') return 115;
+  if (lower === 'gemini-4-carbon') return 110;
+  if (lower === 'gemini-3.6-flash') return 105;
+  if (lower.includes('4-hydrogen') && !lower.includes('preview')) return 100;
+  if (lower.includes('3.8-flash') && !lower.includes('preview')) return 95;
+  if (lower.includes('3.5-flash-lite') && !lower.includes('preview')) return 90;
   if (lower.includes('flash') && !lower.includes('preview') && !lower.includes('exp')) return 80;
   if (lower.includes('pro') && !lower.includes('preview') && !lower.includes('exp')) return 70;
   if (lower.includes('gemma')) return 60;
   return 10;
+}
+
+function parseOpenAiModelIds(data: unknown): string[] {
+  if (!data || typeof data !== 'object' || !('data' in data) || !Array.isArray(data.data)) {
+    return [];
+  }
+  return data.data
+    .map((item: unknown) => {
+      if (item && typeof item === 'object' && 'id' in item) {
+        const idVal = (item as { id?: unknown }).id;
+        return typeof idVal === 'string' ? idVal : '';
+      }
+      return '';
+    })
+    .filter((id: string) => id.length > 0);
 }
 
 const PROVIDERS: ProviderConfig[] = [
@@ -208,20 +229,35 @@ const PROVIDERS: ProviderConfig[] = [
     name: 'Gemini Engine',
     modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
     chatUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
-    defaultModels: ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash'],
+    defaultModels: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'],
     dailyLimitEstimate: '~২৫০–১,৫০০ req/day (ফ্রি টিয়ার)',
     estimatedDailyRuntime: 'দৈনিক ~২–৪ ঘণ্টা টানা চলবে',
     authHeader: () => ({}),
     parseModels: (data) => {
-      const validChatModels = (data.models || [])
-        .filter((m: any) => {
-          const methods: string[] = m.supportedGenerationMethods || [];
-          const cleanName = (m.name || '').replace('models/', '');
+      if (!data || typeof data !== 'object' || !('models' in data) || !Array.isArray(data.models)) {
+        return [];
+      }
+      const validChatModels = data.models
+        .filter((m: unknown) => {
+          if (!m || typeof m !== 'object') return false;
+          const record = m as { supportedGenerationMethods?: unknown; name?: unknown };
+          const methods = Array.isArray(record.supportedGenerationMethods)
+            ? record.supportedGenerationMethods.filter((x): x is string => typeof x === 'string')
+            : [];
+          const rawName = typeof record.name === 'string' ? record.name : '';
+          const cleanName = rawName.replace('models/', '');
           return methods.includes('generateContent') && isSafeGeminiChatModel(cleanName);
         })
-        .map((m: any) => m.name.replace('models/', ''));
+        .map((m: unknown) => {
+          const rawName =
+            m && typeof m === 'object' && 'name' in m && typeof (m as { name?: unknown }).name === 'string'
+              ? (m as { name: string }).name
+              : '';
+          return rawName.replace('models/', '');
+        })
+        .filter((id: string) => id.length > 0);
 
-      return validChatModels.sort((a: string, b: string) => scoreGeminiModel(b) - scoreGeminiModel(a));
+      return validChatModels.sort((a, b) => scoreGeminiModel(b) - scoreGeminiModel(a));
     },
     supportsMedia: true,
     defaultRenewable: true,
@@ -232,15 +268,15 @@ const PROVIDERS: ProviderConfig[] = [
     name: 'OpenAI Official',
     modelsUrl: 'https://api.openai.com/v1/models',
     chatUrl: 'https://api.openai.com/v1/chat/completions',
-    defaultModels: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
+    defaultModels: ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-4o-mini'],
     dailyLimitEstimate: 'ক্রেডিট/টিয়ার অনুযায়ী লিমিট',
     estimatedDailyRuntime: 'ব্যালেন্স থাকা পর্যন্ত চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
-      const list = (data.data || [])
-        .map((m: any) => m.id)
-        .filter((id: string) => id.startsWith('gpt-') || id.startsWith('o1') || id.startsWith('o3'));
-      return list.length > 0 ? list.slice(0, 25) : ['gpt-4o-mini', 'gpt-4o'];
+      const list = parseOpenAiModelIds(data).filter(
+        (id) => id.startsWith('gpt-') || id.startsWith('o1') || id.startsWith('o3')
+      );
+      return list.length > 0 ? list.slice(0, 25) : ['gpt-6.2-sol', 'gpt-6.3-astra'];
     },
     supportsMedia: false,
     defaultRenewable: false,
@@ -256,7 +292,7 @@ const PROVIDERS: ProviderConfig[] = [
     estimatedDailyRuntime: 'দৈনিক ~৩–৫ ঘণ্টা ডিবাগিং ও কোডিং চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
-      const list = (data.data || []).map((m: any) => m.id);
+      const list = parseOpenAiModelIds(data);
       return list.length > 0
         ? list
         : ['Meta-Llama-3.3-70B-Instruct', 'Qwen2.5-Coder-32B-Instruct', 'DeepSeek-R1'];
@@ -280,7 +316,7 @@ const PROVIDERS: ProviderConfig[] = [
     estimatedDailyRuntime: 'দৈনিক ~১–২ ঘণ্টা ফ্রি ইনফারেন্স',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
-      const list = (data.data || []).map((m: any) => m.id);
+      const list = parseOpenAiModelIds(data);
       return list.length > 0
         ? list.slice(0, 30)
         : [
@@ -303,10 +339,9 @@ const PROVIDERS: ProviderConfig[] = [
     estimatedDailyRuntime: 'দৈনিক ~৬–৮ ঘণ্টা ইনস্ট্যান্ট স্পিডে চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) =>
-      (data.data || [])
-        .map((m: any) => m.id)
-        .filter((id: string) => !id.toLowerCase().includes('whisper'))
-        .sort((a: string) => (a.includes('llama-3.3-70b') ? -1 : 1)),
+      parseOpenAiModelIds(data)
+        .filter((id) => !id.toLowerCase().includes('whisper'))
+        .sort((a) => (a.includes('llama-3.3-70b') ? -1 : 1)),
     supportsMedia: false,
     defaultRenewable: true,
     defaultResetHours: 24,
@@ -316,13 +351,13 @@ const PROVIDERS: ProviderConfig[] = [
     name: 'Requesty AI',
     modelsUrl: 'https://router.requesty.ai/v1/models',
     chatUrl: 'https://router.requesty.ai/v1/chat/completions',
-    defaultModels: ['coding/gemini-2.5-flash', 'openai/gpt-4o-mini'],
+    defaultModels: ['coding/gemini-3.8-flash', 'openai/gpt-6.2-sol'],
     dailyLimitEstimate: '~২০০ req/day (ফ্রি টিয়ার)',
     estimatedDailyRuntime: 'দৈনিক ~১.৫–২ ঘণ্টা চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
-      const list = (data.data || []).map((m: any) => m.id);
-      return list.length > 0 ? list.slice(0, 35) : ['coding/gemini-2.5-flash', 'openai/gpt-4o-mini'];
+      const list = parseOpenAiModelIds(data);
+      return list.length > 0 ? list.slice(0, 35) : ['coding/gemini-3.8-flash', 'openai/gpt-6.2-sol'];
     },
     supportsMedia: false,
     defaultRenewable: true,
@@ -338,7 +373,7 @@ const PROVIDERS: ProviderConfig[] = [
     estimatedDailyRuntime: 'ক্রেডিট শেষ না হওয়া পর্যন্ত বাগ অডিট চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
-      const list = (data.data || []).map((m: any) => m.id);
+      const list = parseOpenAiModelIds(data);
       return list.length > 0 ? list : ['deepseek-chat', 'deepseek-reasoner'];
     },
     supportsMedia: false,
@@ -354,7 +389,7 @@ const PROVIDERS: ProviderConfig[] = [
     dailyLimitEstimate: '~৫০০ req/day (Experiment টিয়ার)',
     estimatedDailyRuntime: 'দৈনিক ~২–৩ ঘণ্টা Codestral কোডিং চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) => (data.data || []).map((m: any) => m.id),
+    parseModels: (data) => parseOpenAiModelIds(data),
     supportsMedia: false,
     defaultRenewable: true,
     defaultResetHours: 24,
@@ -369,7 +404,7 @@ const PROVIDERS: ProviderConfig[] = [
     estimatedDailyRuntime: 'দৈনিক ~২ ঘণ্টা চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
-      const list = (data.data || []).map((m: any) => m.id);
+      const list = parseOpenAiModelIds(data);
       return list.length > 0
         ? list.slice(0, 30)
         : ['deepseek-ai/DeepSeek-R1', 'Qwen/Qwen2.5-Coder-32B-Instruct'];
@@ -387,7 +422,18 @@ const PROVIDERS: ProviderConfig[] = [
     dailyLimitEstimate: '~১,০০০ req/month (Trial Key)',
     estimatedDailyRuntime: 'দৈনিক ~৩০–৪৫ মিনিট প্ল্যানিং চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) => (data.models || []).map((m: any) => m.name),
+    parseModels: (data) => {
+      if (!data || typeof data !== 'object' || !('models' in data) || !Array.isArray(data.models)) {
+        return [];
+      }
+      return data.models
+        .map((m: unknown) =>
+          m && typeof m === 'object' && 'name' in m && typeof (m as { name?: unknown }).name === 'string'
+            ? (m as { name: string }).name
+            : ''
+        )
+        .filter((n: string) => n.length > 0);
+    },
     supportsMedia: false,
     defaultRenewable: true,
     defaultResetHours: 24,
@@ -397,15 +443,23 @@ const PROVIDERS: ProviderConfig[] = [
     name: 'GitHub Models',
     modelsUrl: 'https://models.inference.ai.azure.com/models',
     chatUrl: 'https://models.inference.ai.azure.com/chat/completions',
-    defaultModels: ['gpt-4o', 'gpt-4o-mini', 'Meta-Llama-3.1-70B-Instruct'],
+    defaultModels: ['gpt-6.2-sol', 'gpt-4o-mini', 'Meta-Llama-3.1-70B-Instruct'],
     dailyLimitEstimate: '~১৫০–১,০০০ req/day (মডেলভেদে)',
     estimatedDailyRuntime: 'দৈনিক ~১.৫–৩ ঘণ্টা চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
       const list = Array.isArray(data)
-        ? data.map((m: any) => m.name || m.id).filter(Boolean)
-        : (data.data || []).map((m: any) => m.id);
-      return list.length > 0 ? list : ['gpt-4o', 'gpt-4o-mini', 'Meta-Llama-3.1-70B-Instruct'];
+        ? data
+            .map((m: unknown) => {
+              if (!m || typeof m !== 'object') return '';
+              const rec = m as { name?: unknown; id?: unknown };
+              if (typeof rec.name === 'string') return rec.name;
+              if (typeof rec.id === 'string') return rec.id;
+              return '';
+            })
+            .filter((n: string) => n.length > 0)
+        : parseOpenAiModelIds(data);
+      return list.length > 0 ? list : ['gpt-6.2-sol', 'gpt-4o-mini', 'Meta-Llama-3.1-70B-Instruct'];
     },
     supportsMedia: false,
     defaultRenewable: true,
@@ -445,7 +499,7 @@ const PROVIDERS: ProviderConfig[] = [
     estimatedDailyRuntime: 'ক্রেডিট শেষ না হওয়া পর্যন্ত চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
-      const list = (data.data || []).map((m: any) => m.id);
+      const list = parseOpenAiModelIds(data);
       const preferred = [
         'Qwen/Qwen2.5-Coder-32B-Instruct',
         'meta-llama/Llama-3.3-70B-Instruct',
@@ -528,8 +582,8 @@ function parseHeaderResetTime(headers: Headers, fallbackHours: number): number {
     const hourMatch = resetHeader.match(/(\d+)h/);
     const minMatch = resetHeader.match(/(\d+)m/);
     if (hourMatch || minMatch) {
-      const h = hourMatch ? parseInt(hourMatch[1], 10) : 0;
-      const m = minMatch ? parseInt(minMatch[1], 10) : 0;
+      const h = hourMatch && hourMatch[1] ? parseInt(hourMatch[1], 10) : 0;
+      const m = minMatch && minMatch[1] ? parseInt(minMatch[1], 10) : 0;
       return Date.now() + (h * 3600 + m * 60) * 1000;
     }
   }
@@ -541,6 +595,9 @@ async function verifyViaLiveChatPing(
   cleanKey: string
 ): Promise<{ ok: boolean; headers?: Headers; status?: number }> {
   if (provider.id === 'gemini' || provider.id === 'cohere') return { ok: false };
+  const primaryModel = provider.defaultModels[0];
+  if (!primaryModel) return { ok: false };
+
   try {
     const res = await fetch(provider.chatUrl, {
       method: 'POST',
@@ -549,7 +606,7 @@ async function verifyViaLiveChatPing(
         Authorization: `Bearer ${cleanKey}`,
       },
       body: JSON.stringify({
-        model: provider.defaultModels[0],
+        model: primaryModel,
         messages: [{ role: 'user', content: 'hi' }],
         max_tokens: 1,
       }),
@@ -628,8 +685,9 @@ export async function detectApiKeyClient(
           verifiedVia: 'custom' as const,
         },
       };
-    } catch (err: any) {
-      throw new Error(err.message || 'কাস্টম API URL ভেরিফাই করা যায়নি।');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'কাস্টম API URL ভেরিফাই করা যায়নি।';
+      throw new Error(msg);
     }
   }
 
@@ -679,7 +737,7 @@ export async function detectApiKeyClient(
       });
 
       if (res.ok) {
-        const data = await res.json();
+        const data: unknown = await res.json();
         const parsedModels = provider.parseModels(data);
         const finalModels = parsedModels.length > 0 ? parsedModels : provider.defaultModels;
         const stats = extractRateLimitStats(res.headers, provider);
@@ -699,7 +757,7 @@ export async function detectApiKeyClient(
         };
       }
     } catch {
-      // fallback to live ping
+      // Fallback to live chat ping below
     }
 
     const ping = await verifyViaLiveChatPing(provider, cleanKey);
@@ -742,22 +800,22 @@ function getCandidateModelsForSlot(
 
     const latestFallbacks =
       pipelineMode === 'planner'
-        ? ['gemini-3.5-flash', 'gemini-3.5-pro', 'gemini-3.5-flash-lite']
-        : ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash'];
+        ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
+        : ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'];
     const combined = Array.from(new Set([...latestFallbacks, ...safeModels]));
     return combined.slice(0, 4);
   }
 
   if (pipelineMode === 'coder') {
-    const coderFirst = [...keyItem.models].sort((a, b) =>
-      b.toLowerCase().includes('coder') || b.toLowerCase().includes('codestral') ? 1 : -1
+    const coderFirst = [...keyItem.models].sort((_a, b) =>
+      b.toLowerCase().includes('coder') || b.toLowerCase().includes('codestral') ? -1 : 1
     );
     return coderFirst.slice(0, 2);
   }
 
   if (pipelineMode === 'auditor') {
-    const reasonerFirst = [...keyItem.models].sort((a, b) =>
-      b.toLowerCase().includes('r1') || b.toLowerCase().includes('reasoner') ? 1 : -1
+    const reasonerFirst = [...keyItem.models].sort((_a, b) =>
+      b.toLowerCase().includes('r1') || b.toLowerCase().includes('reasoner') ? -1 : 1
     );
     return reasonerFirst.slice(0, 2);
   }
@@ -774,6 +832,12 @@ interface StreamResult {
   headerResetAt?: number;
 }
 
+interface GeminiContentPart {
+  text?: string;
+  inlineData?: { mimeType: string; data: string };
+  fileData?: { mimeType: string; fileUri: string };
+}
+
 async function streamGemini(
   apiKey: string,
   model: string,
@@ -787,7 +851,7 @@ async function streamGemini(
   const contents = messages
     .filter((m) => m.role !== 'system')
     .map((m) => {
-      const parts: any[] = [];
+      const parts: GeminiContentPart[] = [];
       if (m.mediaData?.fileUri) {
         parts.push({
           fileData: {
@@ -817,7 +881,7 @@ async function streamGemini(
     apiKey
   )}`;
 
-  const payload: any = {
+  const payload = {
     contents,
     systemInstruction: {
       parts: [{ text: systemPrompt }],
@@ -832,16 +896,16 @@ async function streamGemini(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-    signal,
+    ...(signal ? { signal } : {}),
   });
 
   if (!res.ok) {
     let errMsg = `Gemini Error (${res.status})`;
     try {
-      const errJson = await res.json();
-      errMsg = errJson.error?.message || errMsg;
+      const errJson = (await res.json()) as { error?: { message?: string } };
+      if (errJson.error?.message) errMsg = errJson.error.message;
     } catch {
-      // ignore
+      // Ignore parse failure
     }
     return {
       text: '',
@@ -890,15 +954,26 @@ async function streamGemini(
         if (!jsonStr || jsonStr === '[DONE]') continue;
 
         try {
-          const parsed = JSON.parse(jsonStr);
+          const parsed = JSON.parse(jsonStr) as {
+            candidates?: Array<{
+              content?: { parts?: Array<{ text?: string }> };
+              finishReason?: string;
+            }>;
+            usageMetadata?: {
+              promptTokenCount?: number;
+              candidatesTokenCount?: number;
+              totalTokenCount?: number;
+            };
+          };
+          const firstCandidate = parsed.candidates?.[0];
           const chunkText =
-            parsed.candidates?.[0]?.content?.parts?.map((p: any) => p.text).join('') || '';
+            firstCandidate?.content?.parts?.map((p) => p.text || '').join('') || '';
           if (chunkText) {
             accumulated += chunkText;
             onDelta(chunkText);
           }
-          if (parsed.candidates?.[0]?.finishReason) {
-            finishReason = parsed.candidates[0].finishReason;
+          if (firstCandidate?.finishReason) {
+            finishReason = firstCandidate.finishReason;
           }
           if (parsed.usageMetadata) {
             usage = {
@@ -909,17 +984,18 @@ async function streamGemini(
             };
           }
         } catch {
-          // ignore
+          // Ignore partial SSE JSON frame
         }
       }
     }
-  } catch (err: any) {
-    if (err.name === 'AbortError') throw err;
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    const msg = err instanceof Error ? err.message : 'Stream interrupted';
     return {
       text: accumulated,
       usage,
       interruptedBy: 'error',
-      errorMessage: err.message || 'Stream interrupted',
+      errorMessage: msg,
     };
   }
 
@@ -929,6 +1005,10 @@ async function streamGemini(
 
   return { text: accumulated, usage, interruptedBy: 'none' };
 }
+
+type OpenAiContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
 
 async function streamOpenAICompatible(
   providerId: string,
@@ -952,7 +1032,7 @@ async function streamOpenAICompatible(
     };
   }
 
-  const formattedMessages: { role: string; content: any }[] = [
+  const formattedMessages: Array<{ role: string; content: string | OpenAiContentPart[] }> = [
     { role: 'system', content: systemPrompt },
   ];
 
@@ -995,16 +1075,16 @@ async function streamOpenAICompatible(
       top_p: 0.85,
       stream: true,
     }),
-    signal,
+    ...(signal ? { signal } : {}),
   });
 
   if (!res.ok) {
     let errMsg = `${providerId} API Error (${res.status})`;
     try {
-      const errJson = await res.json();
-      errMsg = errJson.error?.message || errMsg;
+      const errJson = (await res.json()) as { error?: { message?: string } };
+      if (errJson.error?.message) errMsg = errJson.error.message;
     } catch {
-      // ignore
+      // Ignore parse error
     }
     return {
       text: '',
@@ -1053,14 +1133,25 @@ async function streamOpenAICompatible(
         if (!jsonStr || jsonStr === '[DONE]') continue;
 
         try {
-          const parsed = JSON.parse(jsonStr);
-          const delta = parsed.choices?.[0]?.delta?.content || '';
+          const parsed = JSON.parse(jsonStr) as {
+            choices?: Array<{
+              delta?: { content?: string };
+              finish_reason?: string;
+            }>;
+            usage?: {
+              prompt_tokens?: number;
+              completion_tokens?: number;
+              total_tokens?: number;
+            };
+          };
+          const firstChoice = parsed.choices?.[0];
+          const delta = firstChoice?.delta?.content || '';
           if (delta) {
             accumulated += delta;
             onDelta(delta);
           }
-          if (parsed.choices?.[0]?.finish_reason) {
-            finishReason = parsed.choices[0].finish_reason;
+          if (firstChoice?.finish_reason) {
+            finishReason = firstChoice.finish_reason;
           }
           if (parsed.usage) {
             usage = {
@@ -1070,17 +1161,18 @@ async function streamOpenAICompatible(
             };
           }
         } catch {
-          // ignore
+          // Ignore partial SSE JSON frame
         }
       }
     }
-  } catch (err: any) {
-    if (err.name === 'AbortError') throw err;
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    const msg = err instanceof Error ? err.message : 'Stream interrupted';
     return {
       text: accumulated,
       usage,
       interruptedBy: 'error',
-      errorMessage: err.message || 'Stream interrupted',
+      errorMessage: msg,
     };
   }
 
@@ -1108,7 +1200,7 @@ async function streamCohere(
   onDelta: (delta: string) => void,
   signal?: AbortSignal
 ): Promise<StreamResult> {
-  const formattedMessages: { role: string; content: string }[] = [
+  const formattedMessages: Array<{ role: string; content: string }> = [
     { role: 'system', content: systemPrompt },
   ];
   messages.forEach((m) => {
@@ -1126,17 +1218,22 @@ async function streamCohere(
       messages: formattedMessages,
       temperature,
     }),
-    signal,
+    ...(signal ? { signal } : {}),
   });
 
-  const data = await res.json();
+  const data = (await res.json()) as {
+    message?: { content?: Array<{ text?: string }> };
+    usage?: { tokens?: { input_tokens?: number; output_tokens?: number } };
+    error?: string;
+  };
+
   if (!res.ok) {
     return {
       text: '',
       usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
       interruptedBy: 'error',
       errorStatus: res.status,
-      errorMessage: data.message || 'Cohere API Error',
+      errorMessage: data.error || 'Cohere API Error',
       headerResetAt: parseHeaderResetTime(res.headers, 24),
     };
   }
@@ -1159,6 +1256,7 @@ export async function streamChatWithAutoSwitch(params: {
   candidateKeys: KeyEntry[];
   preferredModel?: string;
   systemPrompt?: string;
+  diagnosticContext?: string;
   pipelineMode?: AiPipelineMode;
   autoRotationEnabled: boolean;
   runDurationMinutes: number;
@@ -1169,6 +1267,7 @@ export async function streamChatWithAutoSwitch(params: {
     candidateKeys,
     preferredModel,
     systemPrompt,
+    diagnosticContext,
     pipelineMode = 'auto',
     autoRotationEnabled,
     runDurationMinutes,
@@ -1179,7 +1278,11 @@ export async function streamChatWithAutoSwitch(params: {
     throw { message: 'ড্যাশবোর্ডে কোনো সক্রিয় API Key যুক্ত করা নেই!', failures: [] };
   }
 
-  const effectivePrompt = buildEffectiveSystemPrompt(systemPrompt, pipelineMode);
+  const effectivePrompt = buildEffectiveSystemPrompt(
+    systemPrompt,
+    pipelineMode,
+    diagnosticContext
+  );
   const optimalTemp = getOptimalTemperature(pipelineMode);
   const hasVideoOrPdf = messages.some(
     (m) => m.mediaData && !m.mediaData.mimeType.startsWith('image/')
@@ -1189,10 +1292,12 @@ export async function streamChatWithAutoSwitch(params: {
     ? candidateKeys.filter((k) => k.providerId === 'gemini')
     : candidateKeys;
 
-  if (hasVideoOrPdf && filteredKeys.length === 0) {
+  const firstKey = filteredKeys[0];
+  if (!firstKey) {
     throw {
-      message:
-        'ভিডিও বা PDF বিশ্লেষণের জন্য ড্যাশবোর্ডে অন্তত একটি সক্রিয় AI Studio (Gemini) API Key যুক্ত করুন।',
+      message: hasVideoOrPdf
+        ? 'ভিডিও বা PDF বিশ্লেষণের জন্য ড্যাশবোর্ডে অন্তত একটি সক্রিয় AI Studio (Gemini) API Key যুক্ত করুন।'
+        : 'ড্যাশবোর্ডে কোনো সক্রিয় API Key যুক্ত করা নেই!',
       failures: [],
     };
   }
@@ -1204,7 +1309,7 @@ export async function streamChatWithAutoSwitch(params: {
 
   let combinedReply = '';
   let totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
-  let lastUsedKey: KeyEntry = filteredKeys[0];
+  let lastUsedKey: KeyEntry = firstKey;
   let lastUsedModel = '';
   let didSwitchMidStream = false;
   let handoffCount = 0;
@@ -1212,6 +1317,8 @@ export async function streamChatWithAutoSwitch(params: {
 
   for (let i = 0; i < filteredKeys.length; i++) {
     const keyItem = filteredKeys[i];
+    if (!keyItem) continue;
+
     const modelsToTry = getCandidateModelsForSlot(keyItem, preferredModel, pipelineMode);
 
     for (const modelToUse of modelsToTry) {
@@ -1295,19 +1402,23 @@ export async function streamChatWithAutoSwitch(params: {
           usedKeyId: lastUsedKey.id,
           usedProvider: lastUsedKey.providerName,
           usedModel: lastUsedModel || modelToUse,
-          switched: didSwitchMidStream || lastUsedKey.id !== filteredKeys[0].id,
+          switched: didSwitchMidStream || lastUsedKey.id !== firstKey.id,
           sleptKeyIds,
           failures,
         };
       }
 
+      const nextKey = filteredKeys[i + 1];
+
       if (stepResult.interruptedBy === 'time_limit') {
         sleptKeyIds.push(keyItem.id);
-        if (hasMoreBackups && handoffCount < MAX_HANDOFFS) {
+        if (hasMoreBackups && handoffCount < MAX_HANDOFFS && nextKey) {
           didSwitchMidStream = true;
           handoffCount++;
-          const nextKey = filteredKeys[i + 1];
-          const nextModel = getCandidateModelsForSlot(nextKey, preferredModel, pipelineMode)[0];
+          const nextModel =
+            getCandidateModelsForSlot(nextKey, preferredModel, pipelineMode)[0] ||
+            nextKey.models[0] ||
+            'auto';
           callbacks.onSwitch?.(
             keyItem.providerName,
             nextKey.providerName,
@@ -1319,11 +1430,13 @@ export async function streamChatWithAutoSwitch(params: {
       }
 
       if (stepResult.interruptedBy === 'max_tokens') {
-        if (hasMoreBackups && handoffCount < MAX_HANDOFFS) {
+        if (hasMoreBackups && handoffCount < MAX_HANDOFFS && nextKey) {
           didSwitchMidStream = true;
           handoffCount++;
-          const nextKey = filteredKeys[i + 1];
-          const nextModel = getCandidateModelsForSlot(nextKey, preferredModel, pipelineMode)[0];
+          const nextModel =
+            getCandidateModelsForSlot(nextKey, preferredModel, pipelineMode)[0] ||
+            nextKey.models[0] ||
+            'auto';
           callbacks.onSwitch?.(
             keyItem.providerName,
             nextKey.providerName,
@@ -1335,7 +1448,11 @@ export async function streamChatWithAutoSwitch(params: {
       }
 
       if (stepResult.interruptedBy === 'error') {
-        errors.push(`${keyItem.providerName} (${modelToUse}): ${stepResult.errorMessage}`);
+        recordRuntimeIssue(
+          `${keyItem.providerName} (${modelToUse})`,
+          `HTTP ${stepResult.errorStatus || 'ERR'}: ${stepResult.errorMessage || 'Unknown error'}`
+        );
+        errors.push(`${keyItem.providerName} (${modelToUse}): ${stepResult.errorMessage || 'Error'}`);
         if (stepResult.errorStatus === 400 || stepResult.errorStatus === 404) {
           continue;
         }
@@ -1366,7 +1483,7 @@ export async function streamChatWithAutoSwitch(params: {
         usedKeyId: lastUsedKey.id,
         usedProvider: lastUsedKey.providerName,
         usedModel: lastUsedModel,
-        switched: didSwitchMidStream || lastUsedKey.id !== filteredKeys[0].id,
+        switched: didSwitchMidStream || lastUsedKey.id !== firstKey.id,
         sleptKeyIds,
         failures,
       };
