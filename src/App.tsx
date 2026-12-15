@@ -16,7 +16,7 @@ import { auth, db, googleProvider } from './firebase';
 import { ApiKeyRecord, AppSettings, ChatMessage, ChatSession } from './types';
 import { ChatArea } from './components/ChatArea';
 
-// ড্যাশবোর্ড লেজি-লোড করা হয়েছে যাতে মেইন চ্যাট পেজ তাৎক্ষণিক ওপেন হয়
+// ড্যাশবোর্ড লেজি-লোড করা হয়েছে যাতে মেইন চ্যাট পেজ তাৎক্ষণিক ওপেন হয়
 const Dashboard = lazy(() =>
   import('./components/Dashboard').then((mod) => ({ default: mod.Dashboard }))
 );
@@ -214,6 +214,26 @@ export function App() {
     await syncToCloud(nextKeys, nextSettings, sessions);
   };
 
+  const handleDeleteMultipleKeys = async (ids: string[]) => {
+    const nextKeys = apiKeys.filter((k) => !ids.includes(k.id));
+    const nextSettings = {
+      ...settings,
+      activeKeyId:
+        settings.activeKeyId && ids.includes(settings.activeKeyId)
+          ? nextKeys[0]?.id || null
+          : settings.activeKeyId,
+    };
+    await syncToCloud(nextKeys, nextSettings, sessions);
+  };
+
+  const handleImportKeys = async (imported: ApiKeyRecord[]) => {
+    const nextSettings = {
+      ...settings,
+      activeKeyId: imported[0]?.id || null,
+    };
+    await syncToCloud(imported, nextSettings, sessions);
+  };
+
   const handleToggleKeyStatus = async (id: string) => {
     const nextKeys = apiKeys.map((k) =>
       k.id === id ? { ...k, isActive: !k.isActive, cooldownUntil: 0, sleepReason: null } : k
@@ -224,18 +244,34 @@ export function App() {
   const handleWakeKey = async (id: string) => {
     const now = Date.now();
     const nextKeys = apiKeys.map((k) =>
-      k.id === id ? { ...k, cooldownUntil: 0, sleepReason: null, lastRotatedAt: now } : k
+      k.id === id
+        ? {
+            ...k,
+            cooldownUntil: 0,
+            sleepReason: null,
+            lastRotatedAt: now,
+            nextResetAt:
+              k.isRenewable !== false
+                ? now + (k.resetIntervalHours || 24) * 3600 * 1000
+                : null,
+          }
+        : k
     );
     await syncToCloud(nextKeys, settings, sessions);
   };
 
   const handleResetUsage = async (id: string) => {
+    const now = Date.now();
     const nextKeys = apiKeys.map((k) =>
       k.id === id
         ? {
             ...k,
             cooldownUntil: 0,
             sleepReason: null,
+            nextResetAt:
+              k.isRenewable !== false
+                ? now + (k.resetIntervalHours || 24) * 3600 * 1000
+                : null,
             usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, requestCount: 0 },
           }
         : k
@@ -246,7 +282,10 @@ export function App() {
   const handleRotateNow = async () => {
     const now = Date.now();
     const awakeList = apiKeys.filter(
-      (k) => k.isActive && (!k.cooldownUntil || k.cooldownUntil <= now)
+      (k) =>
+        k.isActive &&
+        k.sleepReason !== 'exhausted-no-renew' &&
+        (!k.cooldownUntil || k.cooldownUntil <= now)
     );
     if (awakeList.length < 2) return;
 
@@ -260,7 +299,12 @@ export function App() {
 
     const nextKeys = apiKeys.map((k) => {
       if (k.id === currentKey.id) {
-        return { ...k, cooldownUntil: now + sleepMs, sleepReason: 'auto-sleep' as const };
+        return {
+          ...k,
+          cooldownUntil: now + sleepMs,
+          nextResetAt: now + sleepMs,
+          sleepReason: 'auto-sleep' as const,
+        };
       }
       if (k.id === nextKey.id) {
         return { ...k, lastRotatedAt: now, cooldownUntil: 0, sleepReason: null };
@@ -276,14 +320,32 @@ export function App() {
     await syncToCloud(apiKeys, nextSettings, sessions);
   };
 
-  const handleMarkKeysCooldown = async (failedKeyIds: string[]) => {
-    if (!failedKeyIds.length) return;
-    const until = Date.now() + RATE_LIMIT_COOLDOWN_MS;
-    const nextKeys = apiKeys.map((k) =>
-      failedKeyIds.includes(k.id)
-        ? { ...k, cooldownUntil: until, sleepReason: 'rate-limit' as const }
-        : k
-    );
+  const handleMarkKeysCooldown = async (
+    failures: { keyId: string; reason: 'rate-limit' | 'exhausted-no-renew'; resetAt: number | null }[]
+  ) => {
+    if (!failures.length) return;
+    const nextKeys = apiKeys.map((k) => {
+      const fail = failures.find((f) => f.keyId === k.id);
+      if (!fail) return k;
+      if (fail.reason === 'exhausted-no-renew') {
+        return {
+          ...k,
+          isRenewable: false,
+          cooldownUntil: Date.now() + 365 * 24 * 3600 * 1000,
+          sleepReason: 'exhausted-no-renew' as const,
+          nextResetAt: null,
+        };
+      }
+      const targetReset =
+        fail.resetAt ||
+        Date.now() + (k.resetIntervalHours ? k.resetIntervalHours * 3600 * 1000 : RATE_LIMIT_COOLDOWN_MS);
+      return {
+        ...k,
+        cooldownUntil: targetReset,
+        nextResetAt: targetReset,
+        sleepReason: 'rate-limit' as const,
+      };
+    });
     await syncToCloud(nextKeys, settings, sessions);
   };
 
@@ -326,24 +388,38 @@ export function App() {
     usage: { promptTokens: number; completionTokens: number; totalTokens: number },
     didRotateByTime: boolean,
     sleptKeyId: string | null,
-    failedKeyIds: string[]
+    failures: { keyId: string; reason: 'rate-limit' | 'exhausted-no-renew'; resetAt: number | null }[]
   ) => {
     const now = Date.now();
     const autoSleepTarget = now + (settings.sleepDurationHours || 12) * 60 * 60 * 1000;
-    const rateLimitTarget = now + RATE_LIMIT_COOLDOWN_MS;
 
     const nextKeys = apiKeys.map((k) => {
       if (sleptKeyId && k.id === sleptKeyId) {
         return {
           ...k,
           cooldownUntil: autoSleepTarget,
+          nextResetAt: autoSleepTarget,
           sleepReason: 'auto-sleep' as const,
         };
       }
-      if (failedKeyIds.includes(k.id)) {
+      const fail = failures.find((f) => f.keyId === k.id);
+      if (fail) {
+        if (fail.reason === 'exhausted-no-renew') {
+          return {
+            ...k,
+            isRenewable: false,
+            cooldownUntil: now + 365 * 24 * 3600 * 1000,
+            sleepReason: 'exhausted-no-renew' as const,
+            nextResetAt: null,
+          };
+        }
+        const targetReset =
+          fail.resetAt ||
+          now + (k.resetIntervalHours ? k.resetIntervalHours * 3600 * 1000 : RATE_LIMIT_COOLDOWN_MS);
         return {
           ...k,
-          cooldownUntil: rateLimitTarget,
+          cooldownUntil: targetReset,
+          nextResetAt: targetReset,
           sleepReason: 'rate-limit' as const,
         };
       }
@@ -353,6 +429,12 @@ export function App() {
         cooldownUntil: 0,
         sleepReason: null,
         lastRotatedAt: didRotateByTime || settings.activeKeyId !== usedKeyId ? now : k.lastRotatedAt,
+        nextResetAt:
+          k.isRenewable !== false
+            ? k.nextResetAt && k.nextResetAt > now
+              ? k.nextResetAt
+              : now + (k.resetIntervalHours || 24) * 3600 * 1000
+            : null,
         usage: {
           promptTokens: (k.usage?.promptTokens || 0) + usage.promptTokens,
           completionTokens: (k.usage?.completionTokens || 0) + usage.completionTokens,
@@ -594,6 +676,8 @@ export function App() {
               settings={settings}
               onAddKey={handleAddKey}
               onDeleteKey={handleDeleteKey}
+              onDeleteMultipleKeys={handleDeleteMultipleKeys}
+              onImportKeys={handleImportKeys}
               onToggleKeyStatus={handleToggleKeyStatus}
               onWakeKey={handleWakeKey}
               onResetUsage={handleResetUsage}
