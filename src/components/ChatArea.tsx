@@ -28,6 +28,8 @@ import {
   ChevronDown,
   ChevronUp,
   ArrowDown,
+  Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   AiPipelineMode,
@@ -39,6 +41,11 @@ import {
 import { prepareMediaForChat } from '../utils/mediaUploader';
 import { getOrderedCandidateKeys } from '../utils/rotationManager';
 import { KeyFailureInfo, streamChatWithAutoSwitch } from '../utils/aiRouter';
+import {
+  AgentProgressUpdate,
+  executeAutonomousPlanAgent,
+  parseFilePlanFromText,
+} from '../utils/autonomousAgent';
 import {
   buildLiveBackendDiagnosticContext,
   initGlobalErrorCapture,
@@ -275,6 +282,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [pendingUserMsg, setPendingUserMsg] = useState<ChatMessage | null>(null);
   const [streamingText, setStreamingText] = useState<string>('');
   const [liveSwitchNotice, setLiveSwitchNotice] = useState<string | null>(null);
+  const [agentProgress, setAgentProgress] = useState<AgentProgressUpdate | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -348,7 +356,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const el = scrollContainerRef.current;
     if (!el || userScrolledUpRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [messages, sending, streamingText, pendingUserMsg]);
+  }, [messages, sending, streamingText, pendingUserMsg, agentProgress]);
 
   const now = Date.now();
   const readyKeys = apiKeys.filter(
@@ -385,6 +393,141 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const handleStopGenerating = () => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  };
+
+  const handleApprovePlanAndRunAgent = async (planMessageContent: string) => {
+    if (sending || uploadingMedia) return;
+    if (readyKeys.length === 0) {
+      setErrorBanner('অটোনোমাস এজেন্ট চালানোর জন্য ড্যাশবোর্ডে অন্তত একটি সক্রিয় API Key যুক্ত করুন।');
+      return;
+    }
+
+    const plannedFiles = parseFilePlanFromText(planMessageContent);
+    if (plannedFiles.length === 0) {
+      setErrorBanner('এই উত্তরে [FILE_PLAN] ফাইল তালিকা পাওয়া যায়নি। আগে Planner মোডে প্ল্যান তৈরি করুন।');
+      return;
+    }
+
+    const lastUserPrompt =
+      [...messages].reverse().find((m) => m.role === 'user')?.content ||
+      'Build the approved project plan cleanly.';
+
+    userScrolledUpRef.current = false;
+    setErrorBanner(null);
+    setSending(true);
+    setStreamingText('');
+
+    const approveUserMsg: ChatMessage = {
+      id: `msg_${Date.now()}_u`,
+      role: 'user',
+      content: `প্ল্যান অনুমোদন দিলাম (${plannedFiles.length}টি ফাইল)। অটোনোমাস এজেন্ট শুরু করো।`,
+      timestamp: Date.now(),
+    };
+    setPendingUserMsg(approveUserMsg);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    try {
+      const toKeyEntry = (k: ApiKeyRecord) => ({
+        id: k.id,
+        apiKey: k.apiKey,
+        providerId: k.providerId,
+        providerName: k.providerName,
+        ...(k.customBaseUrl !== undefined ? { customBaseUrl: k.customBaseUrl } : {}),
+        models: k.models,
+        supportsMedia: k.supportsMedia,
+        lastRotatedAt: k.lastRotatedAt,
+        addedAt: k.addedAt,
+        isRenewable: k.isRenewable,
+        resetIntervalHours: k.resetIntervalHours,
+      });
+
+      const coderKeys = getOrderedCandidateKeys(apiKeys, settings, false, 'coder').orderedKeys.map(
+        toKeyEntry
+      );
+      const auditorKeys = getOrderedCandidateKeys(
+        apiKeys,
+        settings,
+        false,
+        'auditor'
+      ).orderedKeys.map(toKeyEntry);
+      const debuggerKeys = getOrderedCandidateKeys(
+        apiKeys,
+        settings,
+        false,
+        'debugger'
+      ).orderedKeys.map(toKeyEntry);
+
+      const liveDiagnostics = buildLiveBackendDiagnosticContext(apiKeys, settings);
+
+      const agentResult = await executeAutonomousPlanAgent({
+        approvedPlanText: planMessageContent,
+        originalUserGoal: lastUserPrompt,
+        coderKeys,
+        auditorKeys,
+        debuggerKeys,
+        diagnosticContext: liveDiagnostics,
+        signal: controller.signal,
+        onProgress: (prog) => {
+          if (isMountedRef.current) {
+            setAgentProgress(prog);
+          }
+        },
+      });
+
+      const formattedFilesOutput = agentResult.completedFiles
+        .map(
+          (f, idx) =>
+            `### ${idx + 1}. \`${f.filePath}\` ${
+              f.hadBugs ? '(Bug Audited & Debugged ✓)' : '(Verified Clean ✓)'
+            }\n\`\`\`${f.language}\n${f.code}\n\`\`\``
+        )
+        .join('\n\n---\n\n');
+
+      const summaryHeader = `**Autonomous Agent সম্পন্ন হয়েছে (${agentResult.completedFiles.length}/${plannedFiles.length} ফাইল ভেরিফাইড)**\n\n`;
+
+      const assistantMsg: ChatMessage = {
+        id: `msg_${Date.now()}_a`,
+        role: 'assistant',
+        content: summaryHeader + formattedFilesOutput,
+        timestamp: Date.now(),
+        meta: {
+          provider: `${agentResult.lastUsedProvider} (Auto-Agent)`,
+          model: agentResult.lastUsedModel,
+          tokens: agentResult.totalUsage.totalTokens,
+          autoSwitched: true,
+          pipelineMode: 'coder',
+        },
+      };
+
+      if (isMountedRef.current) {
+        setSending(false);
+        setPendingUserMsg(null);
+        setAgentProgress(null);
+      }
+
+      await onSendMessageComplete(
+        approveUserMsg,
+        assistantMsg,
+        agentResult.lastUsedKeyId,
+        agentResult.totalUsage,
+        false,
+        null,
+        []
+      );
+    } catch (err: unknown) {
+      if (isMountedRef.current) {
+        setSending(false);
+        setPendingUserMsg(null);
+        setAgentProgress(null);
+        if (!(err instanceof Error && err.name === 'AbortError')) {
+          setErrorBanner(extractErrorMessage(err, 'অটোনোমাস এজেন্ট চলাকালীন ত্রুটি হয়েছে।'));
+        }
+      }
+    } finally {
       abortControllerRef.current = null;
     }
   };
@@ -872,7 +1015,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 আজ কী তৈরি বা সমাধান করবো?
               </h1>
               <p className="text-xs sm:text-sm text-gray-400 max-w-md">
-                প্রশ্ন লিখুন, ভয়েসে বলুন, স্ক্রিন শেয়ার করুন অথবা ব্যাকএন্ডের যেকোনো ইস্যু ডিবাগ করতে জিজ্ঞেস করুন।
+                প্রশ্ন লিখুন, ভয়েসে বলুন, অথবা Planner মোডে মাস্টার প্রম্পট দিলে বাংলায় ডায়াগ্রাম, টোকেন হিসাব ও ঝুঁকি যাচাই করে অটোনোমাস এজেন্ট কোড লিখবে।
               </p>
             </div>
           ) : (
@@ -880,6 +1023,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               {displayMessages.map((msg, index) => {
                 const isLastAssistantMsg =
                   msg.role === 'assistant' && index === displayMessages.length - 1 && !sending;
+                const detectedPlanFiles =
+                  msg.role === 'assistant' ? parseFilePlanFromText(msg.content) : [];
+                const hasApprovablePlan = isLastAssistantMsg && detectedPlanFiles.length > 0;
 
                 return (
                   <div
@@ -953,14 +1099,30 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         </div>
                       )}
 
-                      {isLastAssistantMsg && (
+                      {hasApprovablePlan && (
+                        <div className="mt-4 p-3.5 rounded-xl bg-gradient-to-r from-cyan-950/40 to-emerald-950/30 border border-cyan-500/40 flex flex-wrap items-center justify-between gap-3">
+                          <div className="text-xs text-cyan-200">
+                            <strong>{detectedPlanFiles.length}টি ফাইল</strong> অটোনোমাস এজেন্টের জন্য প্রস্তুত (Coder ➔ Multi-AI Bug Finder ➔ Debugger)।
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleApprovePlanAndRunAgent(msg.content)}
+                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg transition"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            Approve Plan & Run Auto-Agent
+                          </button>
+                        </div>
+                      )}
+
+                      {isLastAssistantMsg && !hasApprovablePlan && (
                         <div className="mt-3.5 pt-2.5 border-t border-[#222630] flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() =>
                               handleSend(
                                 undefined,
-                                'উপরের প্ল্যান অনুযায়ী সম্পূর্ণ ও লেটেস্ট প্রোডাকশন কোড লিখে দাও।',
+                                'উপরের রিকোয়ারমেন্ট অনুযায়ী সম্পূর্ণ ও লেটেস্ট প্রোডাকশন কোড লিখে দাও।',
                                 'coder'
                               )
                             }
@@ -974,7 +1136,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                             onClick={() =>
                               handleSend(
                                 undefined,
-                                'উপরের কোডের সব বাগ ও সমস্যা খুঁজে বের করো।',
+                                'উপরের কোডের সব বাগ ও নিরাপত্তা ঝুঁকি খুঁজে বের করো।',
                                 'auditor'
                               )
                             }
@@ -988,7 +1150,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                             onClick={() =>
                               handleSend(
                                 undefined,
-                                'সব বাগ ফিক্স করে ফাইনাল কোডটি দাও।',
+                                'সব বাগ ফিক্স করে ফাইনাল প্রোডাকশন কোডটি দাও।',
                                 'debugger'
                               )
                             }
@@ -1040,7 +1202,41 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     <Bot className="w-4 h-4 text-cyan-400" />
                   </div>
                   <div className="w-full max-w-[95%] rounded-2xl px-4 sm:px-5 py-3.5 text-sm leading-relaxed bg-[#14171d] border border-cyan-500/30 text-[#e6e6e6]">
-                    {streamingText ? (
+                    {agentProgress ? (
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-cyan-300 font-semibold text-xs flex items-center gap-2">
+                            <ShieldCheck className="w-4 h-4 text-emerald-400 animate-pulse" />
+                            {agentProgress.statusTextBn}
+                          </span>
+                          <span className="text-[11px] font-mono text-gray-400">
+                            File {agentProgress.currentFileIndex}/{agentProgress.totalFiles}
+                          </span>
+                        </div>
+                        <div className="w-full h-2 bg-[#0d0e11] rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all duration-300"
+                            style={{
+                              width: `${Math.round(
+                                (agentProgress.currentFileIndex / agentProgress.totalFiles) * 100
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                        {agentProgress.accumulatedWarnings.length > 0 && (
+                          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 space-y-1">
+                            <div className="font-semibold">
+                              Coder Guardrail Warnings (পরের ফাইলে এই ভুলগুলো এড়ানো হচ্ছে):
+                            </div>
+                            {agentProgress.accumulatedWarnings.slice(-3).map((w, idx) => (
+                              <div key={idx} className="truncate">
+                                • {w}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : streamingText ? (
                       <div className="space-y-2 break-words overflow-hidden">
                         <ReactMarkdown
                           components={{
@@ -1223,7 +1419,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   handleSend(e);
                 }
               }}
-              placeholder="আপনার প্রম্পট, কোডের রিকোয়ারমেন্ট বা ব্যাকএন্ড ডিবাগ প্রশ্ন লিখুন..."
+              placeholder="আপনার প্রম্পট বা আইডিয়া লিখুন (Planner মোডে আগে বাংলায় প্ল্যান ও টোকেন হিসাব দিবে)..."
               className="flex-1 bg-transparent text-sm sm:text-[15px] text-white placeholder-gray-400 resize-none py-2 px-2 focus:outline-none min-h-[48px] max-h-[180px] min-w-0"
             />
 
