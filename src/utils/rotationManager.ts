@@ -1,57 +1,58 @@
 import { AiPipelineMode, ApiKeyRecord, AppSettings } from '../types';
 
+/**
+ * Normal chat ('auto') prioritizes Gemini Free Flash for speed & free quota preservation.
+ * Planner mode strictly locks to Gemini High models only.
+ * Coding/Auditor/Debugger prioritize advanced coding & reasoning providers.
+ */
 const PIPELINE_PROVIDER_PRIORITY: Record<AiPipelineMode, Record<string, number>> = {
   auto: {
-    groq: 100,
-    gemini: 95,
-    sambanova: 90,
-    requesty: 85,
-    mistral: 80,
-    openai: 78,
-    deepseek: 75,
-    openrouter: 70,
-    chutes: 65,
-    deepinfra: 60,
-    github: 55,
-    huggingface: 50,
-    cohere: 45,
+    gemini: 100,
+    groq: 92,
+    sambanova: 85,
+    requesty: 80,
+    mistral: 75,
+    openai: 72,
+    deepseek: 70,
+    openrouter: 65,
+    chutes: 60,
+    deepinfra: 55,
+    github: 50,
+    huggingface: 45,
+    cohere: 40,
     custom: 30,
   },
   planner: {
     gemini: 100,
-    openai: 95,
-    cohere: 90,
-    requesty: 85,
-    groq: 80,
-    sambanova: 75,
-    custom: 30,
   },
   coder: {
     mistral: 100,
-    groq: 95,
-    deepinfra: 90,
-    gemini: 88,
-    openai: 85,
-    github: 80,
-    sambanova: 78,
+    sambanova: 96,
+    deepinfra: 94,
+    gemini: 92,
+    openai: 90,
+    groq: 88,
+    github: 84,
+    huggingface: 80,
     custom: 30,
   },
   auditor: {
     deepseek: 100,
-    chutes: 95,
+    sambanova: 96,
+    chutes: 94,
     openrouter: 90,
-    huggingface: 85,
-    gemini: 82,
-    openai: 80,
+    gemini: 88,
+    openai: 86,
+    huggingface: 82,
     custom: 30,
   },
   debugger: {
     sambanova: 100,
-    groq: 96,
+    deepseek: 96,
+    mistral: 94,
     gemini: 92,
-    mistral: 88,
-    openai: 85,
-    deepseek: 82,
+    openai: 90,
+    groq: 88,
     custom: 30,
   },
 };
@@ -79,6 +80,18 @@ export function getOrderedCandidateKeys(
     return cooldownExpired || resetExpired;
   });
 
+  // Strict lock: Planner mode MUST ONLY use Gemini slots (no other providers allowed)
+  if (activeMode === 'planner') {
+    readyKeys = readyKeys.filter((k) => k.providerId === 'gemini');
+    const firstGemini = readyKeys[0];
+    return {
+      orderedKeys: readyKeys,
+      didRotateByTime: false,
+      sleptKeyId: null,
+      nextActiveKeyId: firstGemini ? firstGemini.id : null,
+    };
+  }
+
   if (requireMedia) {
     readyKeys = readyKeys.filter((k) => k.providerId === 'gemini' || k.supportsMedia);
   }
@@ -98,19 +111,22 @@ export function getOrderedCandidateKeys(
       const others = readyKeys.filter((k) => !k.models.includes(settings.selectedModel));
       readyKeys = [...matching, ...others];
     }
-  } else if (activeMode !== 'auto') {
+  } else {
     const priorityMap =
       PIPELINE_PROVIDER_PRIORITY[activeMode] || PIPELINE_PROVIDER_PRIORITY.auto;
     readyKeys = [...readyKeys].sort(
       (a, b) => (priorityMap[b.providerId] ?? 40) - (priorityMap[a.providerId] ?? 40)
     );
-    const firstKey = readyKeys[0];
-    return {
-      orderedKeys: readyKeys,
-      didRotateByTime: false,
-      sleptKeyId: null,
-      nextActiveKeyId: firstKey ? firstKey.id : null,
-    };
+
+    if (activeMode !== 'auto') {
+      const firstAdvanced = readyKeys[0];
+      return {
+        orderedKeys: readyKeys,
+        didRotateByTime: false,
+        sleptKeyId: null,
+        nextActiveKeyId: firstAdvanced ? firstAdvanced.id : null,
+      };
+    }
   }
 
   const foundIndex = readyKeys.findIndex((k) => k.id === settings.activeKeyId);
