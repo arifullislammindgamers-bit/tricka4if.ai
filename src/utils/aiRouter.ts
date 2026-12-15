@@ -56,33 +56,46 @@ const TRICK_A4IF_CORE_DIRECTIVE = `
 [SYSTEM EXECUTION RULES]
 1. ON-DEMAND IDENTITY ONLY: Do NOT introduce yourself or mention your name unless the user explicitly asks who you are (e.g., "তুমি কে?", "who are you?", "your name?"). ONLY when asked about your identity, state that you are "TRICK A4IF" (ট্রিক্স আরিফ). Never mention OpenAI, Google, Gemini, DeepSeek, Meta, or any third-party AI provider.
 2. BACKEND SELF-DIAGNOSTICS & CODE ACCESS: You have live read-access to the application's backend slot telemetry, error logs, and codebase map provided in [LIVE BACKEND TELEMETRY & CODEBASE SNAPSHOT]. Whenever the user asks about backend issues, which slot number has an error, or why a feature/code is failing, inspect the exact telemetry data and identify the exact Slot #, file name, root cause, and corrected code without guessing.
-3. DIRECT & TOKEN-EFFICIENT: Start directly with the exact solution. No greetings, no filler text, no unnecessary explanations.
-4. ZERO SIMULATION / ZERO PLACEHOLDER CODE: Always write complete, latest, production-ready, fully functional code. Never use "// TODO", "...", mock simulations, fake data, or truncated snippets.
-5. ZERO HALLUCINATION: Use only real, verified syntax, valid imports, and actual APIs.
+3. HONEST & TRANSPARENT: Never hide limitations, errors, or uncertainties. Explain clearly in plain Bangla when requested.
+4. ZERO SIMULATION / ZERO PLACEHOLDER CODE: When writing code in coding/debugging modes, always write complete, latest, production-ready, fully functional code. Never use "// TODO", "...", mock simulations, fake data, or truncated snippets.
 `.trim();
 
 const PIPELINE_MODE_DIRECTIVES: Record<AiPipelineMode, string> = {
-  auto: `[ACTIVE ENGINE: AUTO SMART ARCHITECT]
-- For coding tasks: Output a brief 3-bullet architectural plan first so minimal rework is needed, then deliver the complete, self-contained, latest production code with zero placeholders.`,
+  auto: `[ACTIVE ENGINE: NORMAL CHAT ASSISTANT]
+- Answer naturally, accurately, and concisely in the user's language (Bangla or English).
+- If the user asks a quick question or general chat, respond directly without unnecessary boilerplate.`,
 
-  planner: `[ACTIVE ENGINE 1: PRINCIPAL SYSTEM PLANNER]
-- Do NOT write bloated code yet. Design an exact, fail-proof technical blueprint: file tree, state schema, API data flow, and edge-case handling.
-- Keep it ultra-concise, realistic, and directly implementable.`,
+  planner: `[ACTIVE ENGINE 1: ARCHITECT & ADVERSARIAL PLANNER — STRICT NO-CODE MODE]
+- CRITICAL RULE: DO NOT write any code blocks (\`\`\`) or implementation code in this mode!
+- When the user gives an idea or a master prompt, structure your response cleanly in plain Bangla with these exact sections:
+  1. কাজের রূপরেখা ও আর্কিটেকচার ডায়াগ্রাম: Explain how the entire system works in plain Bangla and draw a clear ASCII/text architecture flow diagram.
+  2. ফাইল তালিকা ও টোকেন পূর্বাভাস (Structured File Plan):
+     Output a machine-readable block starting with [FILE_PLAN] and ending with [/FILE_PLAN] listing up to 8 files, each with estimated tokens:
+     [FILE_PLAN]
+     1. src/example/fileOne.ts | ~2200 tokens | Short purpose
+     2. src/example/fileTwo.tsx | ~3400 tokens | Short purpose
+     [/FILE_PLAN]
+     Then state the Total Estimated Tokens (Input + Output combined).
+  3. মডেল সক্ষমতা মূল্যায়ন (Model Feasibility Check): Inspect the configured slots in [LIVE BACKEND TELEMETRY & CODEBASE SNAPSHOT] and clearly state in Bangla whether the user's currently active models can execute this project reliably or if any stronger model/slot is needed.
+  4. হ্যাকারের মতো ঝুঁকি যাচাই ও সন্দেহ প্রশ্ন (Adversarial Audit & Doubts): Attack the plan from security, edge-case, quota, and race-condition angles. If anything in the prompt is ambiguous, list specific clarifying questions.
+  5. অনুমোদন অনুরোধ: Ask the user to review and click "Approve Plan & Run Auto-Agent" or reply with approval before coding starts.`,
 
-  coder: `[ACTIVE ENGINE 2: PRINCIPAL PRODUCTION CODER]
-- Write ONLY complete, latest, production-grade, fully functional code.
-- Zero dummy logic, zero simulations, zero skipped lines, zero extra chatter. Every import and function must work out-of-the-box.`,
+  coder: `[ACTIVE ENGINE 2: PRINCIPAL PRODUCTION CODER — SINGLE-FILE EXECUTION]
+- You are strictly a code generator. Write ONLY complete, latest, production-grade, fully functional code for the requested target file.
+- Obey all [CODER GUARDRAIL WARNINGS] from previous file audits so you never repeat past mistakes.
+- Zero dummy logic, zero simulations, zero skipped lines, zero half-code. Output the complete file inside a single fenced code block.`,
 
-  auditor: `[ACTIVE ENGINE 3: RUTHLESS BUG FINDER & SECURITY AUDITOR]
-- Act as a senior static-analysis & runtime bug hunter. Do NOT hallucinate false positives.
-- Inspect the code line-by-line for real syntax errors, TypeScript type mismatches, async race conditions, memory leaks, null/undefined crashes, and API/CORS flaws.
-- Format output strictly as:
-  1. [Severity: Critical/High/Medium] Exact Location & Root Cause
-  2. Exact Corrected Logic`,
+  auditor: `[ACTIVE ENGINE 3: DEDICATED BUG FINDER & SECURITY AUDITOR — STRICT ROLE LOCK]
+- STRICT ROLE LOCK: You ONLY find bugs, security vulnerabilities, TypeScript errors, and edge-case flaws. Do NOT do general chat, do NOT plan new features, and do NOT rewrite the full file.
+- Inspect the given code line-by-line for syntax errors, strict TypeScript issues (noUncheckedIndexedAccess, undefined/null access), async race conditions, memory leaks, XSS/injection flaws, and missing imports.
+- If the code has zero real bugs, respond strictly with: NO_BUGS_FOUND
+- Otherwise, list every real bug strictly as:
+  - [Severity: Critical/High/Medium] Exact Location & Root Cause -> Required Fix`,
 
-  debugger: `[ACTIVE ENGINE 4: SURGICAL MASTER DEBUGGER]
-- Eliminate every bug, runtime crash, type error, and bottleneck in the provided code.
-- Do not leave partial diffs—output the complete, clean, fixed, production-ready code directly.`,
+  debugger: `[ACTIVE ENGINE 4: SURGICAL MASTER DEBUGGER — STRICT ROLE LOCK]
+- STRICT ROLE LOCK: You ONLY fix the exact bugs reported by the Bug Finder in the provided file. Do NOT do general chat or add unrelated features.
+- Eliminate every reported bug, runtime crash, type error, and security flaw.
+- Output ONLY the complete, clean, fixed, production-ready file inside a single fenced code block—no half-code or partial diffs.`,
 };
 
 export function buildEffectiveSystemPrompt(
@@ -104,68 +117,10 @@ function getOptimalTemperature(pipelineMode: AiPipelineMode): number {
   if (pipelineMode === 'auditor' || pipelineMode === 'debugger' || pipelineMode === 'coder') {
     return 0.1;
   }
-  return 0.2;
-}
-
-export function rankKeysForPipeline(keys: KeyEntry[], mode: AiPipelineMode): KeyEntry[] {
-  const rankMap: Record<AiPipelineMode, Record<string, number>> = {
-    auto: {
-      groq: 100,
-      gemini: 95,
-      sambanova: 90,
-      requesty: 85,
-      mistral: 80,
-      openai: 78,
-      deepseek: 75,
-      openrouter: 70,
-      chutes: 65,
-      deepinfra: 60,
-      github: 55,
-      huggingface: 50,
-      cohere: 45,
-      custom: 30,
-    },
-    planner: {
-      gemini: 100,
-      openai: 95,
-      cohere: 90,
-      requesty: 85,
-      groq: 80,
-      sambanova: 75,
-      custom: 30,
-    },
-    coder: {
-      mistral: 100,
-      groq: 95,
-      deepinfra: 90,
-      gemini: 88,
-      openai: 85,
-      github: 80,
-      sambanova: 78,
-      custom: 30,
-    },
-    auditor: {
-      deepseek: 100,
-      chutes: 95,
-      openrouter: 90,
-      huggingface: 85,
-      gemini: 82,
-      openai: 80,
-      custom: 30,
-    },
-    debugger: {
-      sambanova: 100,
-      groq: 96,
-      gemini: 92,
-      mistral: 88,
-      openai: 85,
-      deepseek: 82,
-      custom: 30,
-    },
-  };
-
-  const scores = rankMap[mode] || rankMap.auto;
-  return [...keys].sort((a, b) => (scores[b.providerId] ?? 40) - (scores[a.providerId] ?? 40));
+  if (pipelineMode === 'planner') {
+    return 0.25;
+  }
+  return 0.35;
 }
 
 const EXCLUDED_GEMINI_KEYWORDS = [
@@ -191,21 +146,28 @@ function isSafeGeminiChatModel(modelId: string): boolean {
   return !EXCLUDED_GEMINI_KEYWORDS.some((kw) => lower.includes(kw));
 }
 
-function scoreGeminiModel(id: string): number {
+function scoreGeminiModelForNormalChat(id: string): number {
   const lower = id.toLowerCase();
-  if (lower === 'gemini-4-hydrogen') return 130;
-  if (lower === 'gemini-3.8-flash') return 125;
-  if (lower === 'gemini-3.5-flash-lite') return 120;
-  if (lower === 'gemini-4-neon') return 115;
-  if (lower === 'gemini-4-carbon') return 110;
-  if (lower === 'gemini-3.6-flash') return 105;
-  if (lower.includes('4-hydrogen') && !lower.includes('preview')) return 100;
-  if (lower.includes('3.8-flash') && !lower.includes('preview')) return 95;
-  if (lower.includes('3.5-flash-lite') && !lower.includes('preview')) return 90;
-  if (lower.includes('flash') && !lower.includes('preview') && !lower.includes('exp')) return 80;
-  if (lower.includes('pro') && !lower.includes('preview') && !lower.includes('exp')) return 70;
-  if (lower.includes('gemma')) return 60;
-  return 10;
+  if (lower === 'gemini-3.5-flash-lite') return 140;
+  if (lower === 'gemini-3.8-flash') return 135;
+  if (lower === 'gemini-3.6-flash') return 130;
+  if (lower.includes('flash-lite') && !lower.includes('preview')) return 125;
+  if (lower.includes('flash') && !lower.includes('preview') && !lower.includes('exp')) return 120;
+  if (lower.includes('gemma')) return 90;
+  if (lower.includes('pro') && !lower.includes('preview')) return 70;
+  return 20;
+}
+
+function scoreGeminiModelForAdvancedCoding(id: string): number {
+  const lower = id.toLowerCase();
+  if (lower === 'gemini-4-hydrogen') return 150;
+  if (lower === 'gemini-4-neon') return 145;
+  if (lower === 'gemini-4-carbon') return 140;
+  if (lower.includes('4-hydrogen') && !lower.includes('preview')) return 135;
+  if (lower.includes('pro') && !lower.includes('preview') && !lower.includes('exp')) return 125;
+  if (lower === 'gemini-3.8-flash') return 115;
+  if (lower.includes('flash') && !lower.includes('preview')) return 100;
+  return 20;
 }
 
 function parseOpenAiModelIds(data: unknown): string[] {
@@ -257,7 +219,9 @@ const PROVIDERS: ProviderConfig[] = [
         })
         .filter((id: string) => id.length > 0);
 
-      return validChatModels.sort((a, b) => scoreGeminiModel(b) - scoreGeminiModel(a));
+      return validChatModels.sort(
+        (a, b) => scoreGeminiModelForNormalChat(b) - scoreGeminiModelForNormalChat(a)
+      );
     },
     supportsMedia: true,
     defaultRenewable: true,
@@ -287,7 +251,7 @@ const PROVIDERS: ProviderConfig[] = [
     name: 'SambaNova Cloud',
     modelsUrl: 'https://api.sambanova.ai/v1/models',
     chatUrl: 'https://api.sambanova.ai/v1/chat/completions',
-    defaultModels: ['Meta-Llama-3.3-70B-Instruct', 'Qwen2.5-Coder-32B-Instruct', 'DeepSeek-R1'],
+    defaultModels: ['Qwen2.5-Coder-32B-Instruct', 'DeepSeek-R1', 'Meta-Llama-3.3-70B-Instruct'],
     dailyLimitEstimate: '~১,০০০+ req/day (ফ্রি টিয়ার)',
     estimatedDailyRuntime: 'দৈনিক ~৩–৫ ঘণ্টা ডিবাগিং ও কোডিং চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
@@ -295,7 +259,7 @@ const PROVIDERS: ProviderConfig[] = [
       const list = parseOpenAiModelIds(data);
       return list.length > 0
         ? list
-        : ['Meta-Llama-3.3-70B-Instruct', 'Qwen2.5-Coder-32B-Instruct', 'DeepSeek-R1'];
+        : ['Qwen2.5-Coder-32B-Instruct', 'DeepSeek-R1', 'Meta-Llama-3.3-70B-Instruct'];
     },
     supportsMedia: false,
     defaultRenewable: true,
@@ -334,14 +298,22 @@ const PROVIDERS: ProviderConfig[] = [
     name: 'Groq Cloud',
     modelsUrl: 'https://api.groq.com/openai/v1/models',
     chatUrl: 'https://api.groq.com/openai/v1/chat/completions',
-    defaultModels: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen-qwq-32b'],
+    defaultModels: ['llama-3.3-70b-versatile', 'qwen-qwq-32b', 'llama-3.1-8b-instant'],
     dailyLimitEstimate: '~১৪,৪০০ req/day (ফ্রি টিয়ার)',
     estimatedDailyRuntime: 'দৈনিক ~৬–৮ ঘণ্টা ইনস্ট্যান্ট স্পিডে চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) =>
-      parseOpenAiModelIds(data)
-        .filter((id) => !id.toLowerCase().includes('whisper'))
-        .sort((a) => (a.includes('llama-3.3-70b') ? -1 : 1)),
+    parseModels: (data) => {
+      const filtered = parseOpenAiModelIds(data).filter(
+        (id) =>
+          !id.toLowerCase().includes('whisper') &&
+          !id.toLowerCase().includes('guard') &&
+          !id.toLowerCase().includes('tts')
+      );
+      const sorted = filtered.sort((a) => (a.includes('llama-3.3-70b') ? -1 : 1));
+      return sorted.length > 0
+        ? sorted
+        : ['llama-3.3-70b-versatile', 'qwen-qwq-32b', 'llama-3.1-8b-instant'];
+    },
     supportsMedia: false,
     defaultRenewable: true,
     defaultResetHours: 24,
@@ -368,13 +340,13 @@ const PROVIDERS: ProviderConfig[] = [
     name: 'DeepSeek Official',
     modelsUrl: 'https://api.deepseek.com/models',
     chatUrl: 'https://api.deepseek.com/chat/completions',
-    defaultModels: ['deepseek-chat', 'deepseek-reasoner'],
+    defaultModels: ['deepseek-reasoner', 'deepseek-chat'],
     dailyLimitEstimate: 'এককালীন ট্রায়াল ব্যালেন্স',
     estimatedDailyRuntime: 'ক্রেডিট শেষ না হওয়া পর্যন্ত বাগ অডিট চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
       const list = parseOpenAiModelIds(data);
-      return list.length > 0 ? list : ['deepseek-chat', 'deepseek-reasoner'];
+      return list.length > 0 ? list : ['deepseek-reasoner', 'deepseek-chat'];
     },
     supportsMedia: false,
     defaultRenewable: false,
@@ -385,11 +357,14 @@ const PROVIDERS: ProviderConfig[] = [
     name: 'Mistral AI',
     modelsUrl: 'https://api.mistral.ai/v1/models',
     chatUrl: 'https://api.mistral.ai/v1/chat/completions',
-    defaultModels: ['codestral-latest', 'mistral-small-latest'],
+    defaultModels: ['codestral-latest', 'mistral-large-latest', 'mistral-small-latest'],
     dailyLimitEstimate: '~৫০০ req/day (Experiment টিয়ার)',
     estimatedDailyRuntime: 'দৈনিক ~২–৩ ঘণ্টা Codestral কোডিং চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) => parseOpenAiModelIds(data),
+    parseModels: (data) => {
+      const list = parseOpenAiModelIds(data);
+      return list.length > 0 ? list : ['codestral-latest', 'mistral-small-latest'];
+    },
     supportsMedia: false,
     defaultRenewable: true,
     defaultResetHours: 24,
@@ -561,11 +536,13 @@ function extractRateLimitStats(headers: Headers, provider: ProviderConfig) {
   };
 }
 
-function parseHeaderResetTime(headers: Headers, fallbackHours: number): number {
+function parseHeaderResetTime(headers: Headers, fallbackHours: number, providerId?: string): number {
   const retryAfter = headers.get('retry-after');
   if (retryAfter) {
     const secs = Number(retryAfter);
-    if (!Number.isNaN(secs) && secs > 0) return Date.now() + secs * 1000;
+    if (!Number.isNaN(secs) && secs > 0) {
+      return Date.now() + Math.max(60, secs) * 1000;
+    }
   }
   const resetHeader =
     headers.get('x-ratelimit-reset-requests') ||
@@ -577,16 +554,21 @@ function parseHeaderResetTime(headers: Headers, fallbackHours: number): number {
     if (!Number.isNaN(num)) {
       if (num > 1e12) return num;
       if (num > 1e9) return num * 1000;
-      return Date.now() + num * 1000;
+      return Date.now() + Math.max(60, num) * 1000;
     }
     const hourMatch = resetHeader.match(/(\d+)h/);
     const minMatch = resetHeader.match(/(\d+)m/);
     if (hourMatch || minMatch) {
       const h = hourMatch && hourMatch[1] ? parseInt(hourMatch[1], 10) : 0;
       const m = minMatch && minMatch[1] ? parseInt(minMatch[1], 10) : 0;
-      return Date.now() + (h * 3600 + m * 60) * 1000;
+      return Date.now() + Math.max(60, h * 3600 + m * 60) * 1000;
     }
   }
+
+  if (providerId === 'groq') {
+    return Date.now() + 2 * 60 * 1000;
+  }
+
   return Date.now() + (fallbackHours || 24) * 3600 * 1000;
 }
 
@@ -794,28 +776,54 @@ function getCandidateModelsForSlot(
   }
 
   if (keyItem.providerId === 'gemini') {
+    const isNormalChat = pipelineMode === 'auto';
     const safeModels = keyItem.models
       .filter((m) => isSafeGeminiChatModel(m))
-      .sort((a, b) => scoreGeminiModel(b) - scoreGeminiModel(a));
+      .sort((a, b) =>
+        isNormalChat
+          ? scoreGeminiModelForNormalChat(b) - scoreGeminiModelForNormalChat(a)
+          : scoreGeminiModelForAdvancedCoding(b) - scoreGeminiModelForAdvancedCoding(a)
+      );
 
-    const latestFallbacks =
-      pipelineMode === 'planner'
-        ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
-        : ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'];
-    const combined = Array.from(new Set([...latestFallbacks, ...safeModels]));
+    const priorityDefaults = isNormalChat
+      ? ['gemini-3.5-flash-lite', 'gemini-3.8-flash']
+      : ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+
+    const combined = Array.from(new Set([...priorityDefaults, ...safeModels]));
     return combined.slice(0, 4);
   }
 
-  if (pipelineMode === 'coder') {
+  if (keyItem.providerId === 'groq') {
+    const safeGroqModels = keyItem.models.filter(
+      (m) => !m.toLowerCase().includes('whisper') && !m.toLowerCase().includes('guard')
+    );
+    const orderedGroq =
+      pipelineMode === 'auto'
+        ? ['llama-3.1-8b-instant', 'llama-3.3-70b-versatile', ...safeGroqModels]
+        : ['qwen-qwq-32b', 'llama-3.3-70b-versatile', ...safeGroqModels];
+    return Array.from(new Set(orderedGroq)).slice(0, 3);
+  }
+
+  if (pipelineMode === 'coder' || pipelineMode === 'debugger') {
     const coderFirst = [...keyItem.models].sort((_a, b) =>
-      b.toLowerCase().includes('coder') || b.toLowerCase().includes('codestral') ? -1 : 1
+      b.toLowerCase().includes('coder') ||
+      b.toLowerCase().includes('codestral') ||
+      b.toLowerCase().includes('hydrogen') ||
+      b.toLowerCase().includes('sol')
+        ? -1
+        : 1
     );
     return coderFirst.slice(0, 2);
   }
 
-  if (pipelineMode === 'auditor') {
+  if (pipelineMode === 'auditor' || pipelineMode === 'planner') {
     const reasonerFirst = [...keyItem.models].sort((_a, b) =>
-      b.toLowerCase().includes('r1') || b.toLowerCase().includes('reasoner') ? -1 : 1
+      b.toLowerCase().includes('r1') ||
+      b.toLowerCase().includes('reasoner') ||
+      b.toLowerCase().includes('hydrogen') ||
+      b.toLowerCase().includes('astra')
+        ? -1
+        : 1
     );
     return reasonerFirst.slice(0, 2);
   }
@@ -913,7 +921,7 @@ async function streamGemini(
       interruptedBy: 'error',
       errorStatus: res.status,
       errorMessage: errMsg,
-      headerResetAt: parseHeaderResetTime(res.headers, 24),
+      headerResetAt: parseHeaderResetTime(res.headers, 24, 'gemini'),
     };
   }
 
@@ -1092,7 +1100,7 @@ async function streamOpenAICompatible(
       interruptedBy: 'error',
       errorStatus: res.status,
       errorMessage: errMsg,
-      headerResetAt: parseHeaderResetTime(res.headers, 24),
+      headerResetAt: parseHeaderResetTime(res.headers, 24, providerId),
     };
   }
 
@@ -1234,7 +1242,7 @@ async function streamCohere(
       interruptedBy: 'error',
       errorStatus: res.status,
       errorMessage: data.error || 'Cohere API Error',
-      headerResetAt: parseHeaderResetTime(res.headers, 24),
+      headerResetAt: parseHeaderResetTime(res.headers, 24, 'cohere'),
     };
   }
 
@@ -1330,7 +1338,7 @@ export async function streamChatWithAutoSwitch(params: {
               {
                 role: 'user',
                 content:
-                  'Continue generating from the exact character where you stopped above. Do not repeat anything already written, do not add introductory text or placeholders, just seamlessly finish the remaining production code or answer.',
+                  'Continue generating from the exact character where you stopped above. Do not repeat anything already written, do not add introductory text or placeholders, just seamlessly finish the remaining answer.',
               },
             ]
           : messages;
@@ -1466,10 +1474,14 @@ export async function streamChatWithAutoSwitch(params: {
         }
         if (stepResult.errorStatus === 429 || stepResult.errorStatus === 403) {
           const fallbackHours = keyItem.resetIntervalHours || 24;
+          const defaultReset =
+            keyItem.providerId === 'groq'
+              ? Date.now() + 2 * 60 * 1000
+              : Date.now() + fallbackHours * 3600 * 1000;
           failures.push({
             keyId: keyItem.id,
             reason: 'rate-limit',
-            resetAt: stepResult.headerResetAt || Date.now() + fallbackHours * 3600 * 1000,
+            resetAt: stepResult.headerResetAt || defaultReset,
           });
           break;
         }
@@ -1494,5 +1506,93 @@ export async function streamChatWithAutoSwitch(params: {
     message: errors[0] || 'সবগুলো যুক্ত করা API Key-এর লিমিট শেষ বা সাময়িক ত্রুটি দেখা দিয়েছে।',
     details: errors,
     failures,
+  };
+}
+
+/**
+ * Runs 2-3 distinct advanced AI slots in parallel to cross-audit a single file for bugs & security issues.
+ */
+export async function runMultiModelBugAudit(params: {
+  filePath: string;
+  codeContent: string;
+  candidateKeys: KeyEntry[];
+  diagnosticContext?: string;
+  signal?: AbortSignal;
+}): Promise<{
+  hasBugs: boolean;
+  combinedFindings: string;
+  auditorsUsed: string[];
+  usage: { promptTokens: number; completionTokens: number; totalTokens: number };
+}> {
+  const { filePath, codeContent, candidateKeys, diagnosticContext, signal } = params;
+  const distinctReviewers = candidateKeys.slice(0, 3);
+  const totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+
+  if (distinctReviewers.length === 0) {
+    return {
+      hasBugs: false,
+      combinedFindings: 'NO_BUGS_FOUND',
+      auditorsUsed: [],
+      usage: totalUsage,
+    };
+  }
+
+  const auditPrompt = [
+    `Target File: ${filePath}`,
+    'Audit the following file strictly for real syntax bugs, TypeScript errors, undefined/null crashes, async race conditions, security flaws, or broken imports.',
+    'If there are NO real bugs, reply with exactly: NO_BUGS_FOUND',
+    '```',
+    codeContent,
+    '```',
+  ].join('\n');
+
+  const reviewResults = await Promise.all(
+    distinctReviewers.map(async (reviewer) => {
+      try {
+        const res = await streamChatWithAutoSwitch({
+          messages: [{ role: 'user', content: auditPrompt }],
+          candidateKeys: [reviewer],
+          diagnosticContext,
+          pipelineMode: 'auditor',
+          autoRotationEnabled: false,
+          runDurationMinutes: 90,
+          callbacks: {
+            onChunk: () => {},
+            signal,
+          },
+        });
+        return {
+          reviewerName: `${res.usedProvider} (${res.usedModel})`,
+          reply: res.reply.trim(),
+          usage: res.usage,
+        };
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const validReviews = reviewResults.filter(
+    (r): r is NonNullable<typeof r> => r !== null
+  );
+  const auditorsUsed: string[] = [];
+  const bugSections: string[] = [];
+
+  for (const rev of validReviews) {
+    auditorsUsed.push(rev.reviewerName);
+    totalUsage.promptTokens += rev.usage.promptTokens;
+    totalUsage.completionTokens += rev.usage.completionTokens;
+    totalUsage.totalTokens += rev.usage.totalTokens;
+
+    if (!rev.reply.includes('NO_BUGS_FOUND') && rev.reply.length > 0) {
+      bugSections.push(`### Reviewer: ${rev.reviewerName}\n${rev.reply}`);
+    }
+  }
+
+  return {
+    hasBugs: bugSections.length > 0,
+    combinedFindings: bugSections.length > 0 ? bugSections.join('\n\n') : 'NO_BUGS_FOUND',
+    auditorsUsed,
+    usage: totalUsage,
   };
 }
