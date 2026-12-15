@@ -13,18 +13,12 @@ export function getOrderedCandidateKeys(
   const now = Date.now();
   const runLimitMs = (settings.runDurationMinutes || 90) * 60 * 1000;
 
-  // ১. যেসব কী সক্রিয়, নন-রিনিউয়েবল ডেড নয় এবং স্লিপ/রিসেট টাইম পার হয়ে গেছে সেগুলো ফিল্টার করা
   let available = keys.filter((k) => {
     if (!k.isActive) return false;
     if (k.sleepReason === 'exhausted-no-renew') return false;
-
     const cooldownExpired = !k.cooldownUntil || k.cooldownUntil <= now;
     const resetExpired = !k.nextResetAt || k.nextResetAt <= now;
-
-    // যদি কুলডাউনে থাকে এবং রিসেট টাইম এখনো বাকি থাকে, তবে স্কিপ করবে
-    if (!cooldownExpired && !resetExpired) return false;
-
-    return true;
+    return cooldownExpired || resetExpired;
   });
 
   if (requireMedia) {
@@ -40,7 +34,6 @@ export function getOrderedCandidateKeys(
     };
   }
 
-  // ২. নির্দিষ্ট মডেল সিলেক্ট করা থাকলে সেই মডেল সাপোর্ট করা কী আগে রাখবে
   if (settings.selectedModel && settings.selectedModel !== 'auto') {
     const matching = available.filter((k) => k.models.includes(settings.selectedModel));
     const others = available.filter((k) => !k.models.includes(settings.selectedModel));
@@ -52,7 +45,6 @@ export function getOrderedCandidateKeys(
 
   const currentKey = available[currentActiveIndex];
 
-  // ৩. ১–২ ঘণ্টা পূর্ণ হলে বর্তমান কী-টিকে Auto-Sleep-এ পাঠিয়ে পরের কী চালু করা
   if (
     settings.autoRotation1Hr &&
     available.length > 1 &&
