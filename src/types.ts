@@ -10,7 +10,10 @@ export interface ApiKeyRecord {
   addedAt: number;
   lastRotatedAt: number;
   cooldownUntil: number;
-  sleepReason?: 'auto-sleep' | 'rate-limit' | null;
+  sleepReason?: 'auto-sleep' | 'rate-limit' | 'exhausted-no-renew' | null;
+  isRenewable: boolean; // true = প্রতিদিন/ঘণ্টায় রিসেট হয়, false = এককালীন ক্রেডিট (রিনিউ হয় না)
+  resetIntervalHours: number; // কত ঘণ্টা পরপর রিসেট হয় (যেমন 24, 1, বা 0 যদি রিনিউ না হয়)
+  nextResetAt?: number | null; // নির্দিষ্ট রিসেট টাইমস্ট্যাম্প (ms)
   usage: {
     promptTokens: number;
     completionTokens: number;
@@ -27,6 +30,8 @@ export interface FreeProviderInfo {
   freeLimitNote: string;
   bestFor: string;
   supportsVideoAndFiles: boolean;
+  defaultRenewable: boolean;
+  defaultResetHours: number;
 }
 
 export interface MediaAttachment {
@@ -69,5 +74,5 @@ export interface AppSettings {
   activeKeyId: string | null;
   selectedModel: string;
   systemPrompt: string;
-  fastMode: boolean; // ফাস্ট রেসপন্স ও কুইক ফেইলওভার মোড
+  fastMode: boolean;
 }
