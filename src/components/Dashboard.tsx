@@ -24,6 +24,7 @@ import {
 import { ApiKeyRecord, AppSettings } from '../types';
 import { FREE_AI_PROVIDERS } from '../data/freeProviders';
 import { detectApiKeyClient } from '../utils/aiRouter';
+import { extractErrorMessage } from '../utils/browserHelpers';
 
 interface DashboardProps {
   apiKeys: ApiKeyRecord[];
@@ -38,6 +39,8 @@ interface DashboardProps {
   onRotateNow: () => Promise<void>;
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void>;
 }
+
+type RenewPolicyOption = 'auto' | 'daily-24h' | 'hourly-1h' | 'no-renew';
 
 function formatLiveCountdown(targetMs: number, nowMs: number): string {
   const diff = Math.max(0, targetMs - nowMs);
@@ -68,14 +71,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [selectedProviderMode, setSelectedProviderMode] = useState<string>('auto');
   const [customBaseUrl, setCustomBaseUrl] = useState('');
   const [customModelName, setCustomModelName] = useState('');
-  const [renewPolicy, setRenewPolicy] = useState<'auto' | 'daily-24h' | 'hourly-1h' | 'no-renew'>(
-    'auto'
-  );
+  const [renewPolicy, setRenewPolicy] = useState<RenewPolicyOption>('auto');
   const [detecting, setDetecting] = useState(false);
   const [systemPromptDraft, setSystemPromptDraft] = useState(settings.systemPrompt || '');
   const [promptSaved, setPromptSaved] = useState(false);
   const [minutesLeft, setMinutesLeft] = useState<number>(settings.runDurationMinutes || 90);
-  const [now, setNow] = useState<number>(Date.now());
+  const [now, setNow] = useState<number>(() => Date.now());
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -109,7 +110,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     if (apiKeys.length >= 35) {
       setStatusMsg({
         type: 'error',
-        text: 'সর্বোচ্চ ৩৫টি স্লট পূর্ণ হয়ে গেছে! নতুন যুক্ত করতে পুরনো একটি ডিলিট করুন।',
+        text: 'সর্বোচ্চ ৩৫টি স্লট পূর্ণ হয়ে গেছে! নতুন যুক্ত করতে পুরনো একটি ডিলিট করুন।',
       });
       return;
     }
@@ -181,10 +182,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
       setRenewPolicy('auto');
       setStatusMsg({
         type: 'success',
-        text: `সফল! ${data.providerName} যুক্ত হয়েছে • লিমিট: ${data.quotaInfo.dailyLimitText} (${data.quotaInfo.estimatedDailyRuntime})`,
+        text: `সফল! ${data.providerName} যুক্ত হয়েছে • লিমিট: ${data.quotaInfo.dailyLimitText} (${data.quotaInfo.estimatedDailyRuntime})`,
       });
-    } catch (err: any) {
-      setStatusMsg({ type: 'error', text: err.message || 'সংযোগ ত্রুটি হয়েছে।' });
+    } catch (err: unknown) {
+      setStatusMsg({ type: 'error', text: extractErrorMessage(err, 'সংযোগ ত্রুটি হয়েছে।') });
     } finally {
       setDetecting(false);
     }
@@ -211,7 +212,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
     setStatusMsg({
       type: 'success',
-      text: `${deadIds.length}টি নন-রিনিউয়েবল ডেড স্লট রিমুভ করা হয়েছে।`,
+      text: `${deadIds.length}টি নন-রিনিউয়েবল ডেড স্লট রিমুভ করা হয়েছে।`,
     });
   };
 
@@ -222,29 +223,33 @@ export const Dashboard: React.FC<DashboardProps> = ({
     a.href = url;
     a.download = `trick-a4if-slots-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
   };
 
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !onImportKeys) return;
+
     const reader = new FileReader();
     reader.onload = async () => {
       try {
-        const parsed = JSON.parse(String(reader.result));
+        const parsed: unknown = JSON.parse(String(reader.result));
         if (Array.isArray(parsed)) {
-          await onImportKeys(parsed.slice(0, 35));
+          const validRecords = parsed.slice(0, 35) as ApiKeyRecord[];
+          await onImportKeys(validRecords);
           setStatusMsg({
             type: 'success',
-            text: `${parsed.slice(0, 35).length}টি API স্লট ব্যাকআপ থেকে রিস্টোর হয়েছে!`,
+            text: `${validRecords.length}টি API স্লট ব্যাকআপ থেকে রিস্টোর হয়েছে!`,
           });
+        } else {
+          setStatusMsg({ type: 'error', text: 'ভ্যালিড JSON ব্যাকআপ অ্যারে নয়।' });
         }
       } catch {
-        setStatusMsg({ type: 'error', text: 'ভ্যালিড JSON ব্যাকআপ ফাইল নয়।' });
+        setStatusMsg({ type: 'error', text: 'ভ্যালিড JSON ব্যাকআপ ফাইল নয়।' });
       }
     };
     reader.readAsText(file);
-    e.target.value = '';
   };
 
   const awakeKeys = apiKeys.filter(
@@ -322,6 +327,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
             {awakeKeys.length > 1 && (
               <button
+                type="button"
                 onClick={onRotateNow}
                 className="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-medium flex items-center gap-1.5 transition"
               >
@@ -336,12 +342,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="flex flex-wrap items-center justify-between text-xs mb-1.5 gap-2">
             <span className="text-gray-300 font-medium">
               ৩৫-স্লট টার্গেট প্রগ্রেস:{' '}
-              <strong className="text-cyan-400">{apiKeys.length} / 35</strong> টি যুক্ত হয়েছে
+              <strong className="text-cyan-400">{apiKeys.length} / 35</strong> টি যুক্ত হয়েছে
             </span>
             <span className="text-gray-400">
               Awake: <span className="text-emerald-400 font-semibold">{awakeKeys.length}</span> •
-              Reset Wait: <span className="text-amber-400 font-semibold">{sleepingKeys.length}</span>{' '}
-              • No-Renew: <span className="text-rose-400 font-semibold">{nonRenewableKeys.length}</span>
+              Reset Wait:{' '}
+              <span className="text-amber-400 font-semibold">{sleepingKeys.length}</span> •
+              No-Renew:{' '}
+              <span className="text-rose-400 font-semibold">{nonRenewableKeys.length}</span>
             </span>
           </div>
           <div className="w-full h-2.5 bg-[#0d0e11] rounded-full overflow-hidden border border-[#262932]">
@@ -366,7 +374,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </span>
           </div>
           <div className="text-[11px] text-rose-400 mt-0.5">
-            {nonRenewableKeys.length}টি নন-রিনিউয়েবল স্লট
+            {nonRenewableKeys.length}টি নন-রিনিউয়েবল স্লট
           </div>
         </div>
 
@@ -386,7 +394,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="text-xl sm:text-2xl font-bold text-white">
             {totalAllTokens.toLocaleString()}
           </div>
-          <div className="text-[11px] text-gray-400 mt-0.5">{totalAllRequests} রিকোয়েস্ট</div>
+          <div className="text-[11px] text-gray-400 mt-0.5">{totalAllRequests} রিকোয়েস্ট</div>
         </div>
 
         <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-4 space-y-2.5">
@@ -396,6 +404,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               Auto-Sleep রোটেশন
             </span>
             <button
+              type="button"
               onClick={() => onUpdateSettings({ autoRotation1Hr: !settings.autoRotation1Hr })}
               className={`w-11 h-6 rounded-full transition-colors p-1 shrink-0 ${
                 settings.autoRotation1Hr ? 'bg-cyan-600' : 'bg-[#2e323d]'
@@ -455,7 +464,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             যেকোনো ফ্রি বা কাস্টম API Key যুক্ত করুন (Universal Connector)
           </h2>
           <p className="text-xs sm:text-sm text-gray-400">
-            OpenAI, SambaNova, Hugging Face, Gemini বা যেকোনো নতুন ফ্রি সাইটের API পেস্ট করুন—লাইভ পিং দিয়ে ভ্যালিডেশন ও ডেইলি লিমিট বের হয়ে যাবে।
+            OpenAI, SambaNova, Hugging Face, Gemini বা যেকোনো নতুন ফ্রি সাইটের API পেস্ট করুন—লাইভ পিং দিয়ে ভ্যালিডেশন ও ডেইলি লিমিট বের হয়ে যাবে।
           </p>
         </div>
 
@@ -466,7 +475,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               onChange={(e) => setSelectedProviderMode(e.target.value)}
               className="md:col-span-3 bg-[#0d0e11] border border-[#2e323d] rounded-xl px-3 py-3 text-xs sm:text-sm text-cyan-300 font-medium focus:outline-none focus:border-cyan-500"
             >
-              <option value="auto">⚡ Auto-Detect Provider</option>
+              <option value="auto">Auto-Detect Provider</option>
               <option value="openai">OpenAI Official (sk-...)</option>
               <option value="sambanova">SambaNova Cloud</option>
               <option value="huggingface">Hugging Face (hf_...)</option>
@@ -480,7 +489,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <option value="github">GitHub Models</option>
               <option value="openrouter">OpenRouter (sk-or-...)</option>
               <option value="deepinfra">DeepInfra</option>
-              <option value="custom">🌐 Custom / Any New Free API</option>
+              <option value="custom">Custom / Any New Free API</option>
             </select>
 
             <input
@@ -494,12 +503,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
             <select
               value={renewPolicy}
-              onChange={(e) => setRenewPolicy(e.target.value as any)}
+              onChange={(e) => setRenewPolicy(e.target.value as RenewPolicyOption)}
               className="md:col-span-3 bg-[#0d0e11] border border-[#2e323d] rounded-xl px-3 py-3 text-xs sm:text-sm text-gray-200 focus:outline-none focus:border-cyan-500"
             >
               <option value="auto">রিসেট: অটো-ডিটেক্ট</option>
-              <option value="daily-24h">প্রতি ২৪ ঘণ্টায় রিসেট</option>
-              <option value="hourly-1h">প্রতি ১ ঘণ্টায় রিসেট</option>
+              <option value="daily-24h">প্রতি ২৪ ঘণ্টায় রিসেট</option>
+              <option value="hourly-1h">প্রতি ১ ঘণ্টায় রিসেট</option>
               <option value="no-renew">রিনিউ হবে না (এককালীন)</option>
             </select>
 
@@ -576,7 +585,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
         {apiKeys.length === 0 ? (
           <div className="bg-[#16181d] border border-dashed border-[#2e323d] rounded-2xl p-8 text-center text-gray-400 text-sm">
-            এখনো কোনো স্লট যুক্ত করা হয়নি। উপরে আপনার API Key পেস্ট করে ভেরিফাই করুন।
+            এখনো কোনো স্লট যুক্ত করা হয়নি। উপরে আপনার API Key পেস্ট করে ভেরিফাই করুন।
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4">
@@ -645,6 +654,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <div className="flex items-center gap-2">
                       {isExhaustedNoRenew ? (
                         <button
+                          type="button"
                           onClick={() => onDeleteKey(item.id)}
                           className="px-3 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold flex items-center gap-1.5 transition"
                         >
@@ -655,6 +665,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         <>
                           {isSleeping && (
                             <button
+                              type="button"
                               onClick={() => onWakeKey(item.id)}
                               className="px-2.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-xs font-medium flex items-center gap-1 transition"
                             >
@@ -663,6 +674,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             </button>
                           )}
                           <button
+                            type="button"
                             onClick={() => onResetUsage(item.id)}
                             title="টোকেন কাউন্টার রিসেট করুন"
                             className="p-2.5 rounded-xl bg-[#0d0e11] hover:bg-[#222630] text-gray-300 transition"
@@ -670,8 +682,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             <RotateCcw className="w-4 h-4" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => onToggleKeyStatus(item.id)}
-                            title={item.isActive ? 'সাময়িক বন্ধ রাখুন' : 'চালু করুন'}
+                            title={item.isActive ? 'সাময়িক বন্ধ রাখুন' : 'চালু করুন'}
                             className={`p-2.5 rounded-xl transition ${
                               item.isActive
                                 ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
@@ -681,6 +694,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             <Power className="w-4 h-4" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => onDeleteKey(item.id)}
                             title="মুছে ফেলুন"
                             className="p-2.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 transition"
@@ -714,7 +728,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     {isNonRenewable ? (
                       <>
                         <span className="font-medium">
-                          ⛔ রিনিউ হবে না (এককালীন ফ্রি ক্রেডিট — শেষ হলে রিমুভ করুন)
+                          রিনিউ হবে না (এককালীন ফ্রি ক্রেডিট — শেষ হলে রিমুভ করুন)
                         </span>
                         <span className="text-[11px] font-semibold text-rose-400">
                           No Auto-Reset
@@ -727,7 +741,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           <span>
                             {isSleeping
                               ? 'লিমিট রিসেট হতে বাকি:'
-                              : `প্রতি ${item.resetIntervalHours || 24} ঘণ্টায় অটো রিসেট:`}
+                              : `প্রতি ${item.resetIntervalHours || 24} ঘণ্টায় অটো রিসেট:`}
                           </span>
                         </span>
                         <span className="font-mono font-semibold text-amber-300">
@@ -789,17 +803,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
             Custom AI System Instruction (ঐচ্ছিক)
           </h3>
           <button
+            type="button"
             onClick={handleSaveSystemPrompt}
             className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/30 text-cyan-300 text-xs font-medium transition"
           >
-            {promptSaved ? '✓ সেভ হয়েছে' : 'ইনস্ট্রাকশন সেভ করুন'}
+            {promptSaved ? '✓ সেভ হয়েছে' : 'ইনস্ট্রাকশন সেভ করুন'}
           </button>
         </div>
         <textarea
           rows={2}
           value={systemPromptDraft}
           onChange={(e) => setSystemPromptDraft(e.target.value)}
-          placeholder="যেমন: তুমি TRICK A4IF-এর প্রো কোডিং অ্যাসিস্ট্যান্ট। সবসময় সম্পূর্ণ এবং নির্ভুল কোড দেবে..."
+          placeholder="যেমন: সবসময় সম্পূর্ণ এবং নির্ভুল কোড দেবে..."
           className="w-full bg-[#0d0e11] border border-[#2e323d] rounded-xl p-3 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-cyan-500"
         />
       </div>
