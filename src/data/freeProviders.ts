@@ -1,4 +1,3 @@
-
 /* =========================================================
    ADVANCED FREE AI PROVIDER REGISTRY
    Version: 2.0.0
@@ -462,7 +461,7 @@ export function getProvidersByMode(
   mode: AIProviderMode
 ): FreeProviderInfo[] {
   return FREE_AI_PROVIDERS.filter((provider) =>
-    provider.models.some(
+    (provider.models ?? []).some(
       (model) =>
         model.enabled && model.modes.includes(mode)
     )
@@ -491,7 +490,7 @@ export function getBestProvider(
         return false;
       }
 
-      return provider.models.some(
+      return (provider.models ?? []).some(
         (model) =>
           model.enabled && model.modes.includes(mode)
       );
@@ -621,7 +620,7 @@ export function validateFreeProviders(): ValidationResult {
     }
 
     if (
-      provider.models.length === 0
+      (provider.models ?? []).length === 0
     ) {
       warnings.push(
         `${prefix}: No models configured yet`
@@ -682,7 +681,7 @@ export function getProviderStatistics(): ProviderStatistics {
     ).length,
 
     withModels: FREE_AI_PROVIDERS.filter(
-      (p) => p.models.length > 0
+      (p) => (p.models ?? []).length > 0
     ).length,
   };
 }
@@ -706,7 +705,7 @@ export function getProviderConfiguration(id: string) {
     priority: provider.priority ?? 0,
     capabilities: provider.capabilities,
     quota: provider.quota,
-    models: provider.models,
+    models: provider.models ?? [],
   };
 }
 
