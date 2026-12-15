@@ -12,27 +12,28 @@
   "dependencies": {
     "@fastify/multipart": "^9.0.1",
     "fastify": "^5.0.0",
-    "firebase": "^11.0.2",
-    "isomorphic-dompurify": "^2.16.0",
+    "firebase": "^11.10.0",
+    "isomorphic-dompurify": "^2.36.0",
     "jpeg-js": "^0.4.4",
     "lucide-react": "^0.460.0",
-    "papaparse": "^5.4.1",
-    "pdfjs-dist": "^4.7.76",
+    "papaparse": "^5.7.2",
+    "pdfjs-dist": "^4.10.38",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-markdown": "^9.0.1"
+    "react-markdown": "^9.1.0"
   },
   "devDependencies": {
-    "@types/node": "^22.9.0",
-    "@types/papaparse": "^5.3.14",
-    "@types/react": "^18.3.12",
-    "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^4.3.4",
-    "autoprefixer": "^10.4.20",
-    "postcss": "^8.4.47",
-    "tailwindcss": "^3.4.14",
-    "typescript": "^5.6.3",
-    "vite": "^5.4.10",
-    "vitest": "^2.1.4"
+    "@types/node": "^22.20.8",
+    "@types/papaparse": "^5.5.3",
+    "@types/react": "^18.3.33",
+    "@types/react-dom": "^18.3.7",
+    "@vitejs/plugin-react": "^4.7.0",
+    "autoprefixer": "^10.7.1",
+    "postcss": "^8.5.35",
+    "tailwindcss": "^3.4.19",
+    "typescript": "^5.9.3",
+    "vite": "^6.0.0",
+    "vitest": "^2.1.9",
+    "wrangler": "^4.173.1"
   }
 }
