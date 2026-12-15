@@ -10,13 +10,17 @@ import {
   Trash2,
   Menu,
   X,
-  Terminal,
+  Radio,
 } from 'lucide-react';
 import { auth, db, googleProvider } from './firebase';
 import { ApiKeyRecord, AppSettings, ChatMessage, ChatSession } from './types';
 import { ChatArea } from './components/ChatArea';
+import { KeyFailureInfo } from './utils/aiRouter';
+import {
+  buildHarvestedKeyRecords,
+  harvestFreeAiNodesFromInternet,
+} from './autoFreeHarvester';
 
-// ড্যাশবোর্ড লেজি-লোড করা হয়েছে যাতে মেইন চ্যাট পেজ তাৎক্ষণিক ওপেন হয়
 const Dashboard = lazy(() =>
   import('./components/Dashboard').then((mod) => ({ default: mod.Dashboard }))
 );
@@ -29,17 +33,29 @@ const DEFAULT_SETTINGS: AppSettings = {
   selectedModel: 'auto',
   systemPrompt: '',
   fastMode: true,
+  pipelineMode: 'auto',
 };
 
 const RATE_LIMIT_COOLDOWN_MS = 30 * 60 * 1000;
 
-function readInitialCache() {
+interface CachedWorkspace {
+  lastUid: string;
+  keys: ApiKeyRecord[];
+  settings: Partial<AppSettings>;
+  sessions: ChatSession[];
+}
+
+function readInitialCache(): CachedWorkspace | null {
   try {
     const lastUid = localStorage.getItem('tricka4if_last_uid');
     if (!lastUid) return null;
-    const keys = JSON.parse(localStorage.getItem(`tricka4if_keys_${lastUid}`) || '[]');
-    const settings = JSON.parse(localStorage.getItem(`tricka4if_settings_${lastUid}`) || '{}');
-    const sessions = JSON.parse(localStorage.getItem(`tricka4if_sessions_${lastUid}`) || '[]');
+    const keys = JSON.parse(localStorage.getItem(`tricka4if_keys_${lastUid}`) || '[]') as ApiKeyRecord[];
+    const settings = JSON.parse(
+      localStorage.getItem(`tricka4if_settings_${lastUid}`) || '{}'
+    ) as Partial<AppSettings>;
+    const sessions = JSON.parse(
+      localStorage.getItem(`tricka4if_sessions_${lastUid}`) || '[]'
+    ) as ChatSession[];
     return { lastUid, keys, settings, sessions };
   } catch {
     return null;
@@ -48,11 +64,13 @@ function readInitialCache() {
 
 export function App() {
   const initialCache = readInitialCache();
+  const firstCachedSession = initialCache?.sessions?.[0];
 
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(!initialCache);
   const [activeTab, setActiveTab] = useState<'chat' | 'dashboard'>('chat');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [harvestStatus, setHarvestStatus] = useState<string>('Auto-Harvester: Active');
 
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>(initialCache?.keys || []);
   const [settings, setSettings] = useState<AppSettings>({
@@ -61,10 +79,19 @@ export function App() {
   });
   const [sessions, setSessions] = useState<ChatSession[]>(initialCache?.sessions || []);
   const [currentSessionId, setCurrentSessionId] = useState<string>(
-    initialCache?.sessions?.[0]?.id || ''
+    firstCachedSession ? firstCachedSession.id : ''
   );
 
   const isLocalWriteRef = useRef(false);
+  const apiKeysRef = useRef<ApiKeyRecord[]>(apiKeys);
+  const settingsRef = useRef<AppSettings>(settings);
+  const sessionsRef = useRef<ChatSession[]>(sessions);
+
+  useEffect(() => {
+    apiKeysRef.current = apiKeys;
+    settingsRef.current = settings;
+    sessionsRef.current = sessions;
+  }, [apiKeys, settings, sessions]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (currentUser) => {
@@ -75,15 +102,23 @@ export function App() {
           const cachedKeys = localStorage.getItem(`tricka4if_keys_${currentUser.uid}`);
           const cachedSettings = localStorage.getItem(`tricka4if_settings_${currentUser.uid}`);
           const cachedSessions = localStorage.getItem(`tricka4if_sessions_${currentUser.uid}`);
-          if (cachedKeys) setApiKeys(JSON.parse(cachedKeys));
-          if (cachedSettings) setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(cachedSettings) });
+          if (cachedKeys) setApiKeys(JSON.parse(cachedKeys) as ApiKeyRecord[]);
+          if (cachedSettings) {
+            setSettings({
+              ...DEFAULT_SETTINGS,
+              ...(JSON.parse(cachedSettings) as Partial<AppSettings>),
+            });
+          }
           if (cachedSessions) {
-            const parsed = JSON.parse(cachedSessions);
+            const parsed = JSON.parse(cachedSessions) as ChatSession[];
             setSessions(parsed);
-            if (parsed.length > 0) setCurrentSessionId((prev) => prev || parsed[0].id);
+            const firstParsed = parsed[0];
+            if (firstParsed) {
+              setCurrentSessionId((prev) => prev || firstParsed.id);
+            }
           }
         } catch {
-          // ignore
+          // Ignore malformed local storage cache
         }
       } else {
         localStorage.removeItem('tricka4if_last_uid');
@@ -106,7 +141,11 @@ export function App() {
         }
 
         if (snap.exists()) {
-          const data = snap.data();
+          const data = snap.data() as {
+            apiKeys?: ApiKeyRecord[];
+            settings?: Partial<AppSettings>;
+            sessions?: ChatSession[];
+          };
           const cloudKeys: ApiKeyRecord[] = Array.isArray(data.apiKeys) ? data.apiKeys : [];
 
           setApiKeys((prevLocal) => {
@@ -115,15 +154,19 @@ export function App() {
             return finalKeys;
           });
 
-          const mergedSettings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
+          const mergedSettings: AppSettings = {
+            ...DEFAULT_SETTINGS,
+            ...(data.settings || {}),
+          };
           setSettings(mergedSettings);
           localStorage.setItem(`tricka4if_settings_${user.uid}`, JSON.stringify(mergedSettings));
 
           const loadedSessions: ChatSession[] = Array.isArray(data.sessions) ? data.sessions : [];
-          if (loadedSessions.length > 0) {
+          const firstLoaded = loadedSessions[0];
+          if (firstLoaded) {
             setSessions(loadedSessions);
             localStorage.setItem(`tricka4if_sessions_${user.uid}`, JSON.stringify(loadedSessions));
-            setCurrentSessionId((prev) => prev || loadedSessions[0].id);
+            setCurrentSessionId((prev) => prev || firstLoaded.id);
           }
         } else {
           const initialSession: ChatSession = {
@@ -159,19 +202,19 @@ export function App() {
     nextSessions: ChatSession[]
   ) => {
     const uid = user?.uid || localStorage.getItem('tricka4if_last_uid');
-    if (!uid) return;
-
     isLocalWriteRef.current = true;
     setApiKeys(nextKeys);
     setSettings(nextSettings);
     setSessions(nextSessions);
 
-    try {
-      localStorage.setItem(`tricka4if_keys_${uid}`, JSON.stringify(nextKeys));
-      localStorage.setItem(`tricka4if_settings_${uid}`, JSON.stringify(nextSettings));
-      localStorage.setItem(`tricka4if_sessions_${uid}`, JSON.stringify(nextSessions));
-    } catch {
-      // ignore
+    if (uid) {
+      try {
+        localStorage.setItem(`tricka4if_keys_${uid}`, JSON.stringify(nextKeys));
+        localStorage.setItem(`tricka4if_settings_${uid}`, JSON.stringify(nextSettings));
+        localStorage.setItem(`tricka4if_sessions_${uid}`, JSON.stringify(nextSessions));
+      } catch {
+        // Ignore storage quota errors
+      }
     }
 
     if (user) {
@@ -196,9 +239,50 @@ export function App() {
     }
   };
 
+  const runBackgroundHarvest = async () => {
+    try {
+      setHarvestStatus('Scanning Free AI...');
+      const { nodes, discoveredOpenRouterFreeModels } = await harvestFreeAiNodesFromInternet();
+      const { updatedKeys, newlyAddedCount } = buildHarvestedKeyRecords(
+        nodes,
+        apiKeysRef.current,
+        discoveredOpenRouterFreeModels
+      );
+
+      if (newlyAddedCount > 0 || discoveredOpenRouterFreeModels.length > 0) {
+        const firstUpdatedKey = updatedKeys[0];
+        const nextSettings: AppSettings = {
+          ...settingsRef.current,
+          activeKeyId:
+            settingsRef.current.activeKeyId || (firstUpdatedKey ? firstUpdatedKey.id : null),
+        };
+        await syncToCloud(updatedKeys, nextSettings, sessionsRef.current);
+      }
+      setHarvestStatus(`Auto-Connected (${nodes.length} Open Nodes)`);
+    } catch {
+      setHarvestStatus('Auto-Harvester: Ready');
+    }
+  };
+
+  useEffect(() => {
+    if (authLoading) return;
+    const initialTimer = setTimeout(() => {
+      runBackgroundHarvest();
+    }, 1500);
+
+    const periodicTimer = setInterval(() => {
+      runBackgroundHarvest();
+    }, 30 * 60 * 1000);
+
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(periodicTimer);
+    };
+  }, [authLoading, user?.uid]);
+
   const handleAddKey = async (newKey: ApiKeyRecord) => {
     const nextKeys = [...apiKeys, newKey];
-    const nextSettings = {
+    const nextSettings: AppSettings = {
       ...settings,
       activeKeyId: settings.activeKeyId || newKey.id,
     };
@@ -207,29 +291,34 @@ export function App() {
 
   const handleDeleteKey = async (id: string) => {
     const nextKeys = apiKeys.filter((k) => k.id !== id);
-    const nextSettings = {
+    const firstKey = nextKeys[0];
+    const nextSettings: AppSettings = {
       ...settings,
-      activeKeyId: settings.activeKeyId === id ? nextKeys[0]?.id || null : settings.activeKeyId,
+      activeKeyId: settings.activeKeyId === id ? (firstKey ? firstKey.id : null) : settings.activeKeyId,
     };
     await syncToCloud(nextKeys, nextSettings, sessions);
   };
 
   const handleDeleteMultipleKeys = async (ids: string[]) => {
     const nextKeys = apiKeys.filter((k) => !ids.includes(k.id));
-    const nextSettings = {
+    const firstKey = nextKeys[0];
+    const nextSettings: AppSettings = {
       ...settings,
       activeKeyId:
         settings.activeKeyId && ids.includes(settings.activeKeyId)
-          ? nextKeys[0]?.id || null
+          ? firstKey
+            ? firstKey.id
+            : null
           : settings.activeKeyId,
     };
     await syncToCloud(nextKeys, nextSettings, sessions);
   };
 
   const handleImportKeys = async (imported: ApiKeyRecord[]) => {
-    const nextSettings = {
+    const firstImported = imported[0];
+    const nextSettings: AppSettings = {
       ...settings,
-      activeKeyId: imported[0]?.id || null,
+      activeKeyId: firstImported ? firstImported.id : null,
     };
     await syncToCloud(imported, nextSettings, sessions);
   };
@@ -289,12 +378,13 @@ export function App() {
     );
     if (awakeList.length < 2) return;
 
-    const currentIdx = Math.max(
-      0,
-      awakeList.findIndex((k) => k.id === settings.activeKeyId)
-    );
+    const foundIdx = awakeList.findIndex((k) => k.id === settings.activeKeyId);
+    const currentIdx = foundIdx >= 0 ? foundIdx : 0;
     const currentKey = awakeList[currentIdx];
     const nextKey = awakeList[(currentIdx + 1) % awakeList.length];
+
+    if (!currentKey || !nextKey) return;
+
     const sleepMs = (settings.sleepDurationHours || 12) * 60 * 60 * 1000;
 
     const nextKeys = apiKeys.map((k) => {
@@ -316,13 +406,11 @@ export function App() {
   };
 
   const handleUpdateSettings = async (partial: Partial<AppSettings>) => {
-    const nextSettings = { ...settings, ...partial };
+    const nextSettings: AppSettings = { ...settings, ...partial };
     await syncToCloud(apiKeys, nextSettings, sessions);
   };
 
-  const handleMarkKeysCooldown = async (
-    failures: { keyId: string; reason: 'rate-limit' | 'exhausted-no-renew'; resetAt: number | null }[]
-  ) => {
+  const handleMarkKeysCooldown = async (failures: KeyFailureInfo[]) => {
     if (!failures.length) return;
     const nextKeys = apiKeys.map((k) => {
       const fail = failures.find((f) => f.keyId === k.id);
@@ -338,7 +426,8 @@ export function App() {
       }
       const targetReset =
         fail.resetAt ||
-        Date.now() + (k.resetIntervalHours ? k.resetIntervalHours * 3600 * 1000 : RATE_LIMIT_COOLDOWN_MS);
+        Date.now() +
+          (k.resetIntervalHours ? k.resetIntervalHours * 3600 * 1000 : RATE_LIMIT_COOLDOWN_MS);
       return {
         ...k,
         cooldownUntil: targetReset,
@@ -366,7 +455,8 @@ export function App() {
   const handleDeleteSession = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     const filtered = sessions.filter((s) => s.id !== id);
-    if (filtered.length === 0) {
+    const firstRemaining = filtered[0];
+    if (!firstRemaining) {
       const fresh: ChatSession = {
         id: `chat_${Date.now()}`,
         title: 'নতুন চ্যাট',
@@ -376,7 +466,7 @@ export function App() {
       setCurrentSessionId(fresh.id);
       await syncToCloud(apiKeys, settings, [fresh]);
     } else {
-      if (currentSessionId === id) setCurrentSessionId(filtered[0].id);
+      if (currentSessionId === id) setCurrentSessionId(firstRemaining.id);
       await syncToCloud(apiKeys, settings, filtered);
     }
   };
@@ -388,7 +478,7 @@ export function App() {
     usage: { promptTokens: number; completionTokens: number; totalTokens: number },
     didRotateByTime: boolean,
     sleptKeyId: string | null,
-    failures: { keyId: string; reason: 'rate-limit' | 'exhausted-no-renew'; resetAt: number | null }[]
+    failures: KeyFailureInfo[]
   ) => {
     const now = Date.now();
     const autoSleepTarget = now + (settings.sleepDurationHours || 12) * 60 * 60 * 1000;
@@ -449,7 +539,7 @@ export function App() {
       activeKeyId: usedKeyId,
     };
 
-    let targetId = currentSessionId;
+    const targetId = currentSessionId;
     let nextSessions = [...sessions];
 
     if (!targetId || !nextSessions.some((s) => s.id === targetId)) {
@@ -479,9 +569,13 @@ export function App() {
 
   if (authLoading) {
     return (
-      <div className="h-[100dvh] bg-[#0d0e11] flex flex-col items-center justify-center text-cyan-400 text-sm gap-2">
-        <Terminal className="w-7 h-7 animate-pulse" />
-        <span>TRICK A4IF AI...</span>
+      <div className="h-[100dvh] bg-[#0d0e11] flex flex-col items-center justify-center text-cyan-400 text-sm gap-3">
+        <img
+          src="/logo.png"
+          alt="TRICK A4IF Logo"
+          className="w-16 h-16 rounded-2xl object-cover border border-cyan-400/40 shadow-lg shadow-cyan-500/20 animate-pulse"
+        />
+        <span className="font-bold tracking-wider">TRICK A4IF CYBER AI...</span>
       </div>
     );
   }
@@ -490,19 +584,22 @@ export function App() {
     return (
       <div className="h-[100dvh] bg-[#0d0e11] flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-[#16181d] border border-[#262932] rounded-3xl p-8 text-center space-y-6 shadow-2xl">
-          <div className="w-16 h-16 rounded-2xl bg-cyan-500/15 border border-cyan-400/30 mx-auto flex items-center justify-center">
-            <Terminal className="w-8 h-8 text-cyan-400" />
-          </div>
+          <img
+            src="/logo.png"
+            alt="TRICK A4IF Cyber Team"
+            className="w-24 h-24 rounded-2xl object-cover mx-auto border border-cyan-400/40 shadow-xl shadow-cyan-500/20"
+          />
           <div>
             <span className="text-[11px] font-bold tracking-widest text-cyan-400 uppercase">
-              TRICK A4IF OFFICIAL
+              TRICK A4IF CYBER TEAM
             </span>
             <h1 className="text-2xl font-bold text-white mt-1">TRICK A4IF AI Studio</h1>
             <p className="text-xs sm:text-sm text-gray-400 mt-2">
-              আপনার মোবাইল ও ল্যাপটপে ৩৫+ ফ্রি AI স্লট, অটো-স্লিপ রোটেশন এবং চ্যাট হিস্ট্রি সিঙ্ক রাখতে অ্যাকাউন্ট ভেরিফাই করুন।
+              অটো-হার্ভেস্ট ফ্রি AI ইঞ্জিন, লাইভ স্ক্রিন শেয়ারিং, ভয়েস-টু-টেক্সট এবং ৩৫-স্লট স্মার্ট রোটেশন।
             </p>
           </div>
           <button
+            type="button"
             onClick={() => signInWithPopup(auth, googleProvider)}
             className="w-full py-3.5 px-4 bg-cyan-600 hover:bg-cyan-500 text-white font-semibold rounded-xl flex items-center justify-center gap-2 transition shadow-lg shadow-cyan-600/20"
           >
@@ -510,7 +607,7 @@ export function App() {
             Continue to Workspace
           </button>
           <div className="text-[11px] text-gray-500">
-            Powered by <span className="text-gray-300 font-semibold">TRICK A4IF</span>
+            Cyber Security & Defense • <span className="text-cyan-400 font-semibold">TRICK A4IF</span>
           </div>
         </div>
       </div>
@@ -534,24 +631,48 @@ export function App() {
         }`}
       >
         <div className="p-4 flex items-center justify-between border-b border-[#222630]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center">
-              <Terminal className="w-4 h-4 text-cyan-400" />
-            </div>
+          <div className="flex items-center gap-3">
+            <img
+              src="/logo.png"
+              alt="TRICK A4IF"
+              className="w-10 h-10 rounded-xl object-cover border border-cyan-400/40 shadow-md shadow-cyan-500/15 shrink-0"
+            />
             <div>
               <span className="font-bold text-white text-sm tracking-wide block leading-none">
                 TRICK A4IF
               </span>
-              <span className="text-[10px] text-cyan-400 font-medium">35-SLOT AI STUDIO</span>
+              <span className="text-[10px] text-cyan-400 font-medium block mt-0.5">
+                CYBER AI STUDIO
+              </span>
             </div>
           </div>
-          <button onClick={() => setSidebarOpen(false)} className="md:hidden text-gray-400 p-1">
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            className="md:hidden text-gray-400 p-1"
+          >
             <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="px-3 pt-3">
+          <button
+            type="button"
+            onClick={runBackgroundHarvest}
+            title="ক্লিক করলে এখনই ইন্টারনেট থেকে নতুন ফ্রি AI স্ক্যান করবে"
+            className="w-full px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/15 border border-emerald-500/25 text-emerald-300 text-[11px] font-medium flex items-center justify-between transition"
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              <Radio className="w-3.5 h-3.5 text-emerald-400 animate-pulse shrink-0" />
+              <span className="truncate">{harvestStatus}</span>
+            </span>
+            <span className="text-[10px] text-emerald-400 font-semibold">Scan</span>
           </button>
         </div>
 
         <div className="p-3 space-y-1.5">
           <button
+            type="button"
             onClick={handleNewChat}
             className="w-full py-2.5 px-3 rounded-xl bg-[#1a1d24] hover:bg-[#222630] border border-[#2a2f3b] text-white text-sm font-medium flex items-center gap-2 transition"
           >
@@ -560,6 +681,7 @@ export function App() {
           </button>
 
           <button
+            type="button"
             onClick={() => {
               setActiveTab('chat');
               setSidebarOpen(false);
@@ -575,6 +697,7 @@ export function App() {
           </button>
 
           <button
+            type="button"
             onClick={() => {
               setActiveTab('dashboard');
               setSidebarOpen(false);
@@ -615,6 +738,7 @@ export function App() {
             >
               <span className="truncate pr-2">{s.title}</span>
               <button
+                type="button"
                 onClick={(e) => handleDeleteSession(s.id, e)}
                 className="opacity-70 md:opacity-0 group-hover:opacity-100 text-gray-500 hover:text-red-400 p-0.5"
               >
@@ -633,6 +757,7 @@ export function App() {
               <div className="text-gray-400 truncate text-[11px]">{user?.email || 'Synced'}</div>
             </div>
             <button
+              type="button"
               onClick={() => signOut(auth)}
               title="লগআউট"
               className="p-2 rounded-lg text-gray-400 hover:text-red-400 hover:bg-[#1a1d24]"
@@ -641,21 +766,26 @@ export function App() {
             </button>
           </div>
           <div className="text-[10px] text-center text-gray-500 pt-1 border-t border-[#1c1f26]">
-            Powered by <span className="text-cyan-400 font-semibold">TRICK A4IF</span>
+            TRICK A4IF CYBER TEAM • <span className="text-cyan-400 font-semibold">V4.0</span>
           </div>
         </div>
       </aside>
 
       <main className="flex-1 flex flex-col h-full overflow-hidden">
         <header className="md:hidden h-12 border-b border-[#222630] px-3 flex items-center justify-between bg-[#12141a] shrink-0">
-          <button onClick={() => setSidebarOpen(true)} className="text-gray-300 p-1">
+          <button type="button" onClick={() => setSidebarOpen(true)} className="text-gray-300 p-1">
             <Menu className="w-5 h-5" />
           </button>
-          <span className="text-sm font-bold text-white flex items-center gap-1.5">
-            <Terminal className="w-4 h-4 text-cyan-400" />
+          <span className="text-sm font-bold text-white flex items-center gap-2">
+            <img
+              src="/logo.png"
+              alt="TRICK A4IF"
+              className="w-6 h-6 rounded-md object-cover border border-cyan-400/40"
+            />
             TRICK A4IF
           </span>
           <button
+            type="button"
             onClick={() => setActiveTab(activeTab === 'chat' ? 'dashboard' : 'chat')}
             className="text-xs px-2.5 py-1 rounded-lg bg-cyan-500/15 text-cyan-300 font-medium border border-cyan-500/30"
           >
