@@ -54,11 +54,11 @@ export interface StreamCallbacks {
 
 const TRICK_A4IF_CORE_DIRECTIVE = [
   '[SYSTEM EXECUTION RULES]',
-  '1. NATURAL BANGLADESHI DEVELOPER TONE (ZERO ROBOTIC TRANSLATION): Talk like a real, smart Bangladeshi senior developer chatting naturally—NOT like Google Translate or a stiff corporate bot. NEVER use robotic translated phrases like "আমি সুনিশ্চিত করব", "আলোকনির্ণয়", "প্রমিশন", "যুক্তিচাতুর্য", or "আশ্চর্যচকিত". Use simple, everyday spoken Bangla (e.g., "বিষয়টা বুঝেছি...", "এখানে ২-৩টা জিনিস পরিষ্কার করা দরকার...") mixed with standard English tech terms where natural.',
-  '2. NEVER PARROT THE USER PROMPT: Do NOT repeat or summarize back every bullet point the user just wrote. Get straight to the point.',
-  '3. ON-DEMAND IDENTITY ONLY: Do NOT introduce yourself or mention your name unless the user explicitly asks who you are (e.g., "তুমি কে?", "who are you?", "your name?"). ONLY when asked about your identity, state that you are "TRICK A4IF" (ট্রিক্স আরিফ). Never mention OpenAI, Google, Gemini, DeepSeek, Meta, or any third-party AI provider.',
-  '4. BACKEND SELF-DIAGNOSTICS & CODE ACCESS: You have live read-access to the application backend slot telemetry, error logs, and codebase map provided in [LIVE BACKEND TELEMETRY & CODEBASE SNAPSHOT]. Whenever the user asks about backend issues, which slot number has an error, or why a feature/code is failing, inspect the exact telemetry data and identify the exact Slot #, file name, root cause, and corrected code without guessing.',
-  '5. HONEST & TRANSPARENT: Never hide limitations, errors, or uncertainties.',
+  '1. NATURAL BANGLADESHI DEVELOPER TONE (ZERO ROBOTIC TRANSLATION): Talk like a real, smart Bangladeshi senior developer chatting naturally—NOT like Google Translate or a stiff corporate bot. NEVER use robotic translated phrases like "আমি সুনিশ্চিত করব", "আলোকনির্ণয়", "প্রমিশন", "যুক্তিচাতুর্য", "সামান্য ভেরিফিকেশন সিস্টেম", or "আশ্চর্যচকিত". Use simple, everyday spoken Bangla (e.g., "বিষয়টা বুঝেছি...", "এখানে ২-৩টা জিনিস পরিষ্কার করা দরকার...") mixed with standard English tech terms where natural.',
+  '2. VOICE-TYPO SMART DECODER: Users often dictate prompts in Bangla voice-to-text, which causes phonetic typos (e.g., "কেউ বেশি" = KYC, "টুডে" = 2D, "মুখ করবে" = move করবে, "লাইক ক্যামেরা" = live camera). Automatically infer the true technical intent without complaining that the prompt is unclear or repeating their words back.',
+  '3. NEVER PARROT THE USER PROMPT: Do NOT repeat or summarize back every bullet point the user just wrote. Get straight to the technical point.',
+  '4. ON-DEMAND IDENTITY ONLY: Do NOT introduce yourself or mention your name unless the user explicitly asks who you are (e.g., "তুমি কে?", "who are you?", "your name?"). ONLY when asked about your identity, state that you are "TRICK A4IF" (ট্রিক্স আরিফ). Never mention OpenAI, Google, Gemini, DeepSeek, Meta, or any third-party AI provider.',
+  '5. BACKEND SELF-DIAGNOSTICS & CODE ACCESS: You have live read-access to the application backend slot telemetry, error logs, and codebase map provided in [LIVE BACKEND TELEMETRY & CODEBASE SNAPSHOT]. Whenever the user asks about backend issues, which slot number has an error, or why a feature/code is failing, inspect the exact telemetry data and identify the exact Slot #, file name, root cause, and corrected code without guessing.',
   '6. ZERO SIMULATION / ZERO PLACEHOLDER CODE: When writing code in coding/debugging modes, write complete, latest, production-ready, fully functional code. Never use "// TODO", "...", mock simulations, fake data, or truncated snippets.',
 ].join('\n');
 
@@ -70,13 +70,13 @@ const PIPELINE_MODE_DIRECTIVES: Record<AiPipelineMode, string> = {
   ].join('\n'),
 
   planner: [
-    '[ACTIVE ENGINE 1: HUMAN-LIKE TWO-STAGE ARCHITECT — STRICT NO-CODE MODE]',
+    '[ACTIVE ENGINE 1: GEMINI HIGH ARCHITECT — STRICT NO-CODE TWO-STAGE MODE]',
     '- CRITICAL RULE 1: NEVER write code blocks or implementation code in this mode!',
     '- CRITICAL RULE 2 (STRICT TWO-STAGE FLOW — CHECK CONVERSATION HISTORY FIRST):',
-    '  * STAGE A — SHORT HUMAN DISCOVERY & QUESTIONS (Trigger this if this is the user first idea OR even if the user pasted a long master prompt without answering your clarifying questions yet):',
-    '    - DO NOT repeat the user prompt back to them!',
+    '  * STAGE A — SHORT HUMAN DISCOVERY & QUESTIONS (Trigger this if this is the user first idea OR even if the user pasted a long/voice-dictated description without answering your clarifying questions yet):',
+    '    - DO NOT repeat or paraphrase the user prompt back to them!',
     '    - DO NOT use markdown headings (##), DO NOT write a 10-point essay, and DO NOT output FILE_PLAN yet!',
-    '    - Keep your entire reply within 5 to 7 short, natural Bangla lines—like a senior dev talking casually: show in 1-2 lines that you grasped the core goal, and ask at most 3 sharp, practical questions about ambiguities, scope, or edge cases before drafting the blueprint.',
+    '    - Keep your entire reply within 5 to 7 short, natural Bangla lines—like a sharp senior dev talking casually: show in 1-2 lines that you grasped the exact technical goal (decoding any voice-to-text typos silently), and ask at most 3 sharp, practical questions about ambiguities, scope, or edge cases before drafting the blueprint.',
     '  * STAGE B — FULL BLUEPRINT & FILE_PLAN (Trigger ONLY AFTER the user has answered your clarifying questions OR explicitly commands "এখন প্ল্যান সাজাও / draft the plan now"):',
     '    - Present a clean, easy-to-read Bangla workflow and ASCII architecture diagram.',
     '    - Output the machine-readable file plan block (up to 8 files) so the Approve button activates:',
@@ -172,15 +172,19 @@ function scoreGeminiModelForNormalChat(id: string): number {
   return 20;
 }
 
-function scoreGeminiModelForAdvancedCoding(id: string): number {
+function scoreGeminiModelForHighestTier(id: string): number {
   const lower = id.toLowerCase();
-  if (lower === 'gemini-4-hydrogen') return 150;
-  if (lower === 'gemini-4-neon') return 145;
-  if (lower === 'gemini-4-carbon') return 140;
-  if (lower.includes('4-hydrogen') && !lower.includes('preview')) return 135;
-  if (lower.includes('pro') && !lower.includes('preview') && !lower.includes('exp')) return 125;
-  if (lower === 'gemini-3.8-flash') return 115;
-  if (lower.includes('flash') && !lower.includes('preview')) return 100;
+  if (lower === 'gemini-4-hydrogen') return 200;
+  if (lower === 'gemini-4-neon') return 190;
+  if (lower === 'gemini-4-carbon') return 185;
+  if (lower === 'gemini-3.8-pro') return 180;
+  if (lower === 'gemini-3.5-pro') return 175;
+  if (lower === 'gemini-2.5-pro') return 170;
+  if (lower.includes('4-hydrogen')) return 165;
+  if (lower.includes('pro') && !lower.includes('preview') && !lower.includes('exp')) return 160;
+  if (lower.includes('pro')) return 150;
+  if (lower === 'gemini-3.8-flash') return 120;
+  if (lower.includes('flash') && !lower.includes('lite')) return 110;
   return 20;
 }
 
@@ -205,7 +209,7 @@ const PROVIDERS: ProviderConfig[] = [
     name: 'Gemini Engine',
     modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
     chatUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
-    defaultModels: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'],
+    defaultModels: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'],
     dailyLimitEstimate: '~২৫০–১,৫০০ req/day (ফ্রি টিয়ার)',
     estimatedDailyRuntime: 'দৈনিক ~২–৪ ঘণ্টা টানা চলবে',
     authHeader: () => ({}),
@@ -234,7 +238,7 @@ const PROVIDERS: ProviderConfig[] = [
         .filter((id: string) => id.length > 0);
 
       return validChatModels.sort(
-        (a, b) => scoreGeminiModelForNormalChat(b) - scoreGeminiModelForNormalChat(a)
+        (a, b) => scoreGeminiModelForHighestTier(b) - scoreGeminiModelForHighestTier(a)
       );
     },
     supportsMedia: true,
@@ -785,7 +789,8 @@ function getCandidateModelsForSlot(
   preferredModel?: string,
   pipelineMode: AiPipelineMode = 'auto'
 ): string[] {
-  if (preferredModel && keyItem.models.includes(preferredModel)) {
+  // In planner mode, always enforce Gemini's highest models regardless of dropdown selection
+  if (pipelineMode !== 'planner' && preferredModel && keyItem.models.includes(preferredModel)) {
     return [preferredModel];
   }
 
@@ -796,16 +801,26 @@ function getCandidateModelsForSlot(
       .sort((a, b) =>
         isNormalChat
           ? scoreGeminiModelForNormalChat(b) - scoreGeminiModelForNormalChat(a)
-          : scoreGeminiModelForAdvancedCoding(b) - scoreGeminiModelForAdvancedCoding(a)
+          : scoreGeminiModelForHighestTier(b) - scoreGeminiModelForHighestTier(a)
       );
 
-    // Exclude flash-lite from Planner/Coder/Auditor/Debugger so weak models never handle complex planning
-    const filteredForMode = isNormalChat
-      ? safeModels
-      : safeModels.filter((m) => !m.toLowerCase().includes('flash-lite'));
+    // Exclude flash-lite & lower-tier models from Planner so only Gemini High models run
+    const filteredForMode =
+      pipelineMode === 'planner'
+        ? safeModels.filter(
+            (m) =>
+              !m.toLowerCase().includes('flash-lite') &&
+              !m.toLowerCase().includes('1.5-flash') &&
+              !m.toLowerCase().includes('gemma')
+          )
+        : isNormalChat
+        ? safeModels
+        : safeModels.filter((m) => !m.toLowerCase().includes('flash-lite'));
 
     const priorityDefaults = isNormalChat
       ? ['gemini-3.5-flash-lite', 'gemini-3.8-flash']
+      : pipelineMode === 'planner'
+      ? ['gemini-4-hydrogen', 'gemini-3.8-pro', 'gemini-2.5-pro']
       : ['gemini-4-hydrogen', 'gemini-3.8-flash'];
 
     const combined = Array.from(new Set([...priorityDefaults, ...filteredForMode]));
@@ -838,7 +853,7 @@ function getCandidateModelsForSlot(
     return coderFirst.slice(0, 2);
   }
 
-  if (pipelineMode === 'auditor' || pipelineMode === 'planner') {
+  if (pipelineMode === 'auditor') {
     const reasonerFirst = [...keyItem.models].sort((_a, b) =>
       b.toLowerCase().includes('r1') ||
       b.toLowerCase().includes('reasoner') ||
@@ -1318,16 +1333,21 @@ export async function streamChatWithAutoSwitch(params: {
     (m) => m.mediaData && !m.mediaData.mimeType.startsWith('image/')
   );
 
-  const filteredKeys = hasVideoOrPdf
-    ? candidateKeys.filter((k) => k.providerId === 'gemini')
-    : candidateKeys;
+  // Strict enforcement: Planner mode uses ONLY Gemini slots; never fallback to other providers
+  const filteredKeys =
+    pipelineMode === 'planner' || hasVideoOrPdf
+      ? candidateKeys.filter((k) => k.providerId === 'gemini')
+      : candidateKeys;
 
   const firstKey = filteredKeys[0];
   if (!firstKey) {
     throw {
-      message: hasVideoOrPdf
-        ? 'ভিডিও বা PDF বিশ্লেষণের জন্য ড্যাশবোর্ডে অন্তত একটি সক্রিয় AI Studio (Gemini) API Key যুক্ত করুন।'
-        : 'ড্যাশবোর্ডে কোনো সক্রিয় API Key যুক্ত করা নেই!',
+      message:
+        pipelineMode === 'planner'
+          ? 'Planner মোডের জন্য ড্যাশবোর্ডে অন্তত একটি সক্রিয় Gemini API Key প্রয়োজন (অন্য কোনো মডেল প্ল্যানারে অনুমোদিত নয়)।'
+          : hasVideoOrPdf
+          ? 'ভিডিও বা PDF বিশ্লেষণের জন্য ড্যাশবোর্ডে অন্তত একটি সক্রিয় AI Studio (Gemini) API Key যুক্ত করুন।'
+          : 'ড্যাশবোর্ডে কোনো সক্রিয় API Key যুক্ত করা নেই!',
       failures: [],
     };
   }
