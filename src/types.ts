@@ -1,10 +1,12 @@
+export type AiPipelineMode = 'auto' | 'planner' | 'coder' | 'auditor' | 'debugger';
+
 export interface ApiKeyRecord {
   id: string;
   label: string;
   apiKey: string;
   providerId: string;
   providerName: string;
-  customBaseUrl?: string; // যেকোনো কাস্টম বা নতুন ফ্রি API সাইটের জন্য
+  customBaseUrl?: string;
   models: string[];
   supportsMedia: boolean;
   isActive: boolean;
@@ -16,11 +18,11 @@ export interface ApiKeyRecord {
   resetIntervalHours: number;
   nextResetAt?: number | null;
   quotaInfo?: {
-    dailyLimitText: string; // যেমন: "14,400 req/day" বা "Unlimited / Pay-as-you-go"
+    dailyLimitText: string;
     remainingRequests?: number | null;
     limitRequests?: number | null;
     remainingTokens?: number | null;
-    estimatedDailyRuntime: string; // যেমন: "~৬-৮ ঘণ্টা/দিন চলবে"
+    estimatedDailyRuntime: string;
     verifiedVia: 'models-api' | 'live-ping' | 'custom';
   };
   usage: {
@@ -66,6 +68,7 @@ export interface ChatMessage {
     model: string;
     tokens: number;
     autoSwitched?: boolean;
+    pipelineMode?: AiPipelineMode;
   };
 }
 
@@ -84,4 +87,5 @@ export interface AppSettings {
   selectedModel: string;
   systemPrompt: string;
   fastMode: boolean;
+  pipelineMode?: AiPipelineMode;
 }
