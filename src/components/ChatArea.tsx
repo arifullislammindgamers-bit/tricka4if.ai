@@ -527,7 +527,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         apiKey: k.apiKey,
         providerId: k.providerId,
         providerName: k.providerName,
-        customBaseUrl: k.customBaseUrl,
+        ...(k.customBaseUrl !== undefined ? { customBaseUrl: k.customBaseUrl } : {}),
         models: k.models,
         supportsMedia: k.supportsMedia,
         lastRotatedAt: k.lastRotatedAt,
@@ -548,8 +548,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             ? {
                 mediaData: {
                   mimeType: effectiveAttachment.mimeType,
-                  base64: effectiveAttachment.base64,
-                  fileUri: effectiveAttachment.fileUri,
+                  ...(effectiveAttachment.base64 !== undefined
+                    ? { base64: effectiveAttachment.base64 }
+                    : {}),
+                  ...(effectiveAttachment.fileUri !== undefined
+                    ? { fileUri: effectiveAttachment.fileUri }
+                    : {}),
                 },
               }
             : {}),
@@ -598,8 +602,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         },
       };
 
-      const primarySleptId =
-        sleptKeyId || (data.sleptKeyIds && data.sleptKeyIds.length > 0 ? data.sleptKeyIds[0] : null);
+      const firstFailureId =
+        data.sleptKeyIds && data.sleptKeyIds[0] ? data.sleptKeyIds[0] : null;
+      const primarySleptId: string | null = sleptKeyId ?? firstFailureId;
 
       if (isMountedRef.current) {
         setSending(false);
