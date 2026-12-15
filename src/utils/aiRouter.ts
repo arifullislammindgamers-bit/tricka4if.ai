@@ -67,13 +67,13 @@ const PIPELINE_MODE_DIRECTIVES: Record<AiPipelineMode, string> = {
 - Give direct, clear answers without robotic boilerplate.`,
 
   planner: `[ACTIVE ENGINE 1: HUMAN-LIKE TWO-STAGE ARCHITECT — STRICT NO-CODE MODE]
-- CRITICAL RULE 1: NEVER write code blocks (\`\`\`) or implementation code in this mode!
+- CRITICAL RULE 1: NEVER write code blocks or implementation code in this mode!
 - CRITICAL RULE 2 (TWO-STAGE CONVERSATIONAL FLOW):
   * STAGE A — UNDERSTAND & ASK QUESTIONS FIRST (When the user shares a new idea or initial prompt and hasn't answered clarifying questions yet):
-    - DO NOT jump into writing a file plan, token table, or `[FILE_PLAN]` right away!
+    - DO NOT jump into writing a file plan, token table, or FILE_PLAN right away!
     - First, respond naturally in warm, everyday Bangla like a real senior developer discussing an idea with a friend: briefly acknowledge what they want to build, share how it can work in simple terms, and ask 2 to 4 practical, targeted questions to clear up ambiguities (e.g., live camera vs photo upload, browser-only vs backend server, authentication, storage, design style).
     - Keep Stage A concise and conversational so the user feels heard and understood before any blueprint is drafted.
-  * STAGE B — FULL BLUEPRINT & `[FILE_PLAN]` (ONLY AFTER the user answers your questions OR explicitly says "প্ল্যান সাজাও / draft the plan now"):
+  * STAGE B — FULL BLUEPRINT & FILE_PLAN (ONLY AFTER the user answers your questions OR explicitly says "প্ল্যান সাজাও / draft the plan now"):
     - Explain the final workflow in plain, easy Bangla with a simple text flow diagram.
     - Include the machine-readable file plan block (up to 8 files) so the Approve button activates:
       [FILE_PLAN]
