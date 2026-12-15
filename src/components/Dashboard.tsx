@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Key,
   Plus,
@@ -20,11 +20,20 @@ import {
   Upload,
   ShieldAlert,
   Gauge,
+  Stethoscope,
+  Wrench,
+  ShieldCheck,
 } from 'lucide-react';
 import { ApiKeyRecord, AppSettings } from '../types';
 import { FREE_AI_PROVIDERS } from '../data/freeProviders';
 import { detectApiKeyClient } from '../utils/aiRouter';
 import { extractErrorMessage } from '../utils/browserHelpers';
+import {
+  buildAutoFixedSlotRecords,
+  runLiveSlotHealthCheck,
+  runPreDeploySanityCheck,
+  SystemHealthReport,
+} from '../utils/systemDiagnostics';
 
 interface DashboardProps {
   apiKeys: ApiKeyRecord[];
@@ -81,13 +90,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
     null
   );
 
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  const [healthReport, setHealthReport] = useState<SystemHealthReport | null>(null);
+  const healthAbortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     setSystemPromptDraft(settings.systemPrompt || '');
   }, [settings.systemPrompt]);
 
   useEffect(() => {
     const tick = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(tick);
+    return () => {
+      clearInterval(tick);
+      healthAbortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -101,6 +117,51 @@ export const Dashboard: React.FC<DashboardProps> = ({
     const remaining = Math.max(0, Math.ceil((runMs - elapsed) / 60000));
     setMinutesLeft(remaining);
   }, [apiKeys, settings.activeKeyId, settings.runDurationMinutes, now]);
+
+  const handleRunHealthAudit = async () => {
+    if (checkingHealth || apiKeys.length === 0) return;
+    healthAbortRef.current?.abort();
+    const controller = new AbortController();
+    healthAbortRef.current = controller;
+
+    setCheckingHealth(true);
+    setStatusMsg(null);
+    try {
+      const report = await runLiveSlotHealthCheck(apiKeys, controller.signal);
+      if (!controller.signal.aborted) {
+        setHealthReport(report);
+      }
+    } catch (err: unknown) {
+      if (!(err instanceof Error && err.name === 'AbortError')) {
+        setStatusMsg({
+          type: 'error',
+          text: extractErrorMessage(err, 'হেলথ চেক চালানো যায়নি।'),
+        });
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setCheckingHealth(false);
+      }
+    }
+  };
+
+  const handleAutoFixHealthIssues = async () => {
+    if (!healthReport || !onImportKeys) return;
+    const { updatedKeys, fixedCount } = buildAutoFixedSlotRecords(apiKeys, healthReport);
+    if (fixedCount === 0) {
+      setStatusMsg({
+        type: 'success',
+        text: 'কোনো অটো-ফিক্সযোগ্য লক বা মডেল ত্রুটি পাওয়া যায়নি।',
+      });
+      return;
+    }
+    await onImportKeys(updatedKeys);
+    setHealthReport(null);
+    setStatusMsg({
+      type: 'success',
+      text: `${fixedCount}টি স্লটের লক/মডেল সমস্যা স্বয়ংক্রিয়ভাবে সমাধান করা হয়েছে!`,
+    });
+  };
 
   const handleDetectAndSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -274,6 +335,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const totalAllRequests = apiKeys.reduce((acc, k) => acc + (k.usage?.requestCount || 0), 0);
   const totalModelsCount = new Set(apiKeys.flatMap((k) => k.models)).size;
   const targetProgress = Math.min(100, Math.round((apiKeys.length / 35) * 100));
+  const fixableCount = healthReport ? healthReport.results.filter((r) => r.fixable).length : 0;
+  const preDeployChecks = runPreDeploySanityCheck(apiKeys, settings);
 
   return (
     <div className="flex-1 overflow-y-auto p-4 md:p-8 max-w-6xl mx-auto w-full space-y-6 pb-20">
@@ -296,6 +359,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRunHealthAudit}
+              disabled={checkingHealth || apiKeys.length === 0}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-40"
+            >
+              <Stethoscope className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-spin' : ''}`} />
+              {checkingHealth ? 'সিস্টেম চেক হচ্ছে...' : 'System Health Check'}
+            </button>
+
             {exhaustedDeadCount > 0 && (
               <button
                 type="button"
@@ -360,6 +433,109 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Pre-Deploy Sanity Check Card */}
+      <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm sm:text-base font-semibold text-white flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-cyan-400" />
+            Pre-Deploy & Runtime Sanity Check
+          </h2>
+          <span className="text-[11px] text-gray-400">
+            {preDeployChecks.filter((c) => c.passed).length}/{preDeployChecks.length} Passed
+          </span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {preDeployChecks.map((chk) => (
+            <div
+              key={chk.id}
+              className={`p-3 rounded-xl border text-xs ${
+                chk.passed
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
+                  : 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+              }`}
+            >
+              <div className="font-semibold text-white flex items-center gap-1.5">
+                {chk.passed ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                )}
+                <span>{chk.titleBn}</span>
+              </div>
+              <p className="text-[11px] mt-1 opacity-90">{chk.detailBn}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {healthReport && (
+        <div className="bg-[#16181d] border border-emerald-500/35 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-white flex items-center gap-2">
+                <Stethoscope className="w-4 h-4 text-emerald-400" />
+                অভ্যন্তরীণ সিস্টেম ও স্লট ডায়াগনস্টিক রিপোর্ট
+              </h2>
+              <p className="text-xs text-gray-400 mt-0.5">
+                সুস্থ: <span className="text-emerald-400 font-bold">{healthReport.healthyCount}</span>{' '}
+                • সাময়িক লিমিট (429):{' '}
+                <span className="text-amber-400 font-bold">{healthReport.rateLimitedCount}</span> •
+                ত্রুটি: <span className="text-red-400 font-bold">{healthReport.errorCount}</span>
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {fixableCount > 0 && onImportKeys && (
+                <button
+                  type="button"
+                  onClick={handleAutoFixHealthIssues}
+                  className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold flex items-center gap-1.5 transition"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  Auto-Fix ({fixableCount} Issues)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setHealthReport(null)}
+                className="px-3 py-2 rounded-xl bg-[#0d0e11] text-gray-400 hover:text-white text-xs"
+              >
+                বন্ধ করুন
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {healthReport.results.map((r) => (
+              <div
+                key={r.keyId}
+                className={`p-3 rounded-xl border text-xs flex items-start justify-between gap-2 ${
+                  r.status === 'healthy'
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                    : r.status === 'rate-limited'
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                    : r.status === 'error'
+                    ? 'bg-red-500/10 border-red-500/30 text-red-200'
+                    : 'bg-[#0d0e11] border-[#262932] text-gray-400'
+                }`}
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="font-semibold text-white truncate">
+                    Slot #{r.slotNumber} • {r.providerName}
+                  </div>
+                  <div className="text-[11px] leading-relaxed">{r.summaryBn}</div>
+                </div>
+                {r.latencyMs > 0 && (
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-black/30 shrink-0">
+                    {r.latencyMs}ms
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-4">
