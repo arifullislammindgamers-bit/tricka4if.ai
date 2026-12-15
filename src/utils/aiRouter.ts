@@ -2,6 +2,10 @@ interface ProviderConfig {
   id: string;
   name: string;
   modelsUrl: string;
+  chatUrl: string;
+  defaultModels: string[];
+  dailyLimitEstimate: string;
+  estimatedDailyRuntime: string;
   authHeader: (key: string) => Record<string, string>;
   parseModels: (data: any) => string[];
   supportsMedia: boolean;
@@ -14,6 +18,7 @@ export interface KeyEntry {
   apiKey: string;
   providerId: string;
   providerName: string;
+  customBaseUrl?: string;
   models: string[];
   supportsMedia: boolean;
   lastRotatedAt?: number;
@@ -82,6 +87,10 @@ const PROVIDERS: ProviderConfig[] = [
     id: 'gemini',
     name: 'Gemini Engine',
     modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
+    chatUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
+    defaultModels: ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3-flash'],
+    dailyLimitEstimate: '~২৫০–১,৫০০ req/day (মডেলভেদে)',
+    estimatedDailyRuntime: 'দৈনিক ~২–৪ ঘণ্টা টানা চ্যাট চলবে',
     authHeader: () => ({}),
     parseModels: (data) => {
       const validChatModels = (data.models || [])
@@ -99,9 +108,97 @@ const PROVIDERS: ProviderConfig[] = [
     defaultResetHours: 24,
   },
   {
+    id: 'openai',
+    name: 'OpenAI Official',
+    modelsUrl: 'https://api.openai.com/v1/models',
+    chatUrl: 'https://api.openai.com/v1/chat/completions',
+    defaultModels: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
+    dailyLimitEstimate: 'ক্রেডিট/টিয়ার অনুযায়ী লিমিট',
+    estimatedDailyRuntime: 'ব্যালেন্স থাকা পর্যন্ত চলবে',
+    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
+    parseModels: (data) => {
+      const list = (data.data || [])
+        .map((m: any) => m.id)
+        .filter((id: string) => id.startsWith('gpt-') || id.startsWith('o1') || id.startsWith('o3'));
+      return list.length > 0 ? list.slice(0, 25) : ['gpt-4o-mini', 'gpt-4o'];
+    },
+    supportsMedia: false,
+    defaultRenewable: false,
+    defaultResetHours: 0,
+  },
+  {
+    id: 'sambanova',
+    name: 'SambaNova Cloud',
+    modelsUrl: 'https://api.sambanova.ai/v1/models',
+    chatUrl: 'https://api.sambanova.ai/v1/chat/completions',
+    defaultModels: ['Meta-Llama-3.3-70B-Instruct', 'Qwen2.5-Coder-32B-Instruct', 'DeepSeek-R1'],
+    dailyLimitEstimate: '~১,০০০+ req/day (ফ্রি টিয়ার)',
+    estimatedDailyRuntime: 'দৈনিক ~৩–৫ ঘণ্টা কোডিং চলবে',
+    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
+    parseModels: (data) => {
+      const list = (data.data || []).map((m: any) => m.id);
+      return list.length > 0
+        ? list
+        : ['Meta-Llama-3.3-70B-Instruct', 'Qwen2.5-Coder-32B-Instruct', 'DeepSeek-R1'];
+    },
+    supportsMedia: false,
+    defaultRenewable: true,
+    defaultResetHours: 24,
+  },
+  {
+    id: 'huggingface',
+    name: 'Hugging Face Router',
+    modelsUrl: 'https://router.huggingface.co/v1/models',
+    chatUrl: 'https://router.huggingface.co/v1/chat/completions',
+    defaultModels: [
+      'Qwen/Qwen2.5-Coder-32B-Instruct',
+      'Qwen/Qwen2.5-72B-Instruct',
+      'deepseek-ai/DeepSeek-R1-Distill-Qwen-32B',
+      'meta-llama/Llama-3.3-70B-Instruct',
+    ],
+    dailyLimitEstimate: 'মাসিক ফ্রি ইনফারেন্স কোটা',
+    estimatedDailyRuntime: 'দৈনিক ~১–২ ঘণ্টা ফ্রি ইনফারেন্স',
+    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
+    parseModels: (data) => {
+      const list = (data.data || []).map((m: any) => m.id);
+      return list.length > 0
+        ? list.slice(0, 30)
+        : [
+            'Qwen/Qwen2.5-Coder-32B-Instruct',
+            'Qwen/Qwen2.5-72B-Instruct',
+            'deepseek-ai/DeepSeek-R1-Distill-Qwen-32B',
+          ];
+    },
+    supportsMedia: false,
+    defaultRenewable: true,
+    defaultResetHours: 24,
+  },
+  {
+    id: 'groq',
+    name: 'Groq Cloud',
+    modelsUrl: 'https://api.groq.com/openai/v1/models',
+    chatUrl: 'https://api.groq.com/openai/v1/chat/completions',
+    defaultModels: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen-qwq-32b'],
+    dailyLimitEstimate: '~১৪,৪০০ req/day (ফ্রি টিয়ার)',
+    estimatedDailyRuntime: 'দৈনিক ~৬–৮ ঘণ্টা আল্ট্রা-ফাস্ট চলবে',
+    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
+    parseModels: (data) =>
+      (data.data || [])
+        .map((m: any) => m.id)
+        .filter((id: string) => !id.toLowerCase().includes('whisper'))
+        .sort((a: string) => (a.includes('llama-3.3-70b') ? -1 : 1)),
+    supportsMedia: false,
+    defaultRenewable: true,
+    defaultResetHours: 24,
+  },
+  {
     id: 'requesty',
     name: 'Requesty AI',
     modelsUrl: 'https://router.requesty.ai/v1/models',
+    chatUrl: 'https://router.requesty.ai/v1/chat/completions',
+    defaultModels: ['coding/gemini-2.5-flash', 'openai/gpt-4o-mini'],
+    dailyLimitEstimate: '~২০০ req/day (ফ্রি টিয়ার)',
+    estimatedDailyRuntime: 'দৈনিক ~১.৫–২ ঘণ্টা চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
       const list = (data.data || []).map((m: any) => m.id);
@@ -115,33 +212,27 @@ const PROVIDERS: ProviderConfig[] = [
     id: 'deepseek',
     name: 'DeepSeek Official',
     modelsUrl: 'https://api.deepseek.com/models',
+    chatUrl: 'https://api.deepseek.com/chat/completions',
+    defaultModels: ['deepseek-chat', 'deepseek-reasoner'],
+    dailyLimitEstimate: 'এককালীন ট্রায়াল ব্যালেন্স',
+    estimatedDailyRuntime: 'ক্রেডিট শেষ না হওয়া পর্যন্ত চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
       const list = (data.data || []).map((m: any) => m.id);
-      return list.length > 0 ? list : ['deepseek-flash', 'deepseek-v4-pro'];
+      return list.length > 0 ? list : ['deepseek-chat', 'deepseek-reasoner'];
     },
     supportsMedia: false,
     defaultRenewable: false,
     defaultResetHours: 0,
   },
   {
-    id: 'groq',
-    name: 'Groq Cloud',
-    modelsUrl: 'https://api.groq.com/openai/v1/models',
-    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) =>
-      (data.data || [])
-        .map((m: any) => m.id)
-        .filter((id: string) => !id.toLowerCase().includes('whisper'))
-        .sort((a: string) => (a.includes('llama-3.3-70b') ? -1 : 1)),
-    supportsMedia: false,
-    defaultRenewable: true,
-    defaultResetHours: 24,
-  },
-  {
     id: 'mistral',
     name: 'Mistral AI',
     modelsUrl: 'https://api.mistral.ai/v1/models',
+    chatUrl: 'https://api.mistral.ai/v1/chat/completions',
+    defaultModels: ['codestral-latest', 'mistral-small-latest'],
+    dailyLimitEstimate: '~৫০০ req/day (Experiment টিয়ার)',
+    estimatedDailyRuntime: 'দৈনিক ~২–৩ ঘণ্টা কোডিং চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => (data.data || []).map((m: any) => m.id),
     supportsMedia: false,
@@ -152,6 +243,10 @@ const PROVIDERS: ProviderConfig[] = [
     id: 'chutes',
     name: 'Chutes AI',
     modelsUrl: 'https://llm.chutes.ai/v1/models',
+    chatUrl: 'https://llm.chutes.ai/v1/chat/completions',
+    defaultModels: ['deepseek-ai/DeepSeek-R1', 'Qwen/Qwen2.5-Coder-32B-Instruct'],
+    dailyLimitEstimate: '~২০০–৫০০ req/day (OSS ফ্রি)',
+    estimatedDailyRuntime: 'দৈনিক ~২ ঘণ্টা চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
       const list = (data.data || []).map((m: any) => m.id);
@@ -164,19 +259,13 @@ const PROVIDERS: ProviderConfig[] = [
     defaultResetHours: 24,
   },
   {
-    id: 'sambanova',
-    name: 'SambaNova Cloud',
-    modelsUrl: 'https://api.sambanova.ai/v1/models',
-    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: (data) => (data.data || []).map((m: any) => m.id),
-    supportsMedia: false,
-    defaultRenewable: true,
-    defaultResetHours: 24,
-  },
-  {
     id: 'cohere',
     name: 'Cohere AI',
     modelsUrl: 'https://api.cohere.com/v1/models',
+    chatUrl: 'https://api.cohere.com/v2/chat',
+    defaultModels: ['command-r-plus-08-2024', 'command-r-08-2024'],
+    dailyLimitEstimate: '~১,০০০ req/month (Trial Key)',
+    estimatedDailyRuntime: 'দৈনিক ~৩০–৪৫ মিনিট চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => (data.models || []).map((m: any) => m.name),
     supportsMedia: false,
@@ -184,32 +273,19 @@ const PROVIDERS: ProviderConfig[] = [
     defaultResetHours: 24,
   },
   {
-    id: 'huggingface',
-    name: 'Hugging Face',
-    modelsUrl: 'https://huggingface.co/api/whoami-v2',
-    authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
-    parseModels: () => [
-      'Qwen/Qwen2.5-Coder-32B-Instruct',
-      'Qwen/Qwen2.5-72B-Instruct',
-      'deepseek-ai/DeepSeek-R1-Distill-Qwen-32B',
-      'mistralai/Mistral-7B-Instruct-v0.3',
-    ],
-    supportsMedia: false,
-    defaultRenewable: false,
-    defaultResetHours: 0,
-  },
-  {
     id: 'github',
     name: 'GitHub Models',
     modelsUrl: 'https://models.inference.ai.azure.com/models',
+    chatUrl: 'https://models.inference.ai.azure.com/chat/completions',
+    defaultModels: ['gpt-4o', 'gpt-4o-mini', 'Meta-Llama-3.1-70B-Instruct'],
+    dailyLimitEstimate: '~১৫০–১,০০০ req/day (মডেলভেদে)',
+    estimatedDailyRuntime: 'দৈনিক ~১.৫–৩ ঘণ্টা চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
       const list = Array.isArray(data)
         ? data.map((m: any) => m.name || m.id).filter(Boolean)
         : (data.data || []).map((m: any) => m.id);
-      return list.length > 0
-        ? list
-        : ['gpt-4o', 'gpt-4o-mini', 'Meta-Llama-3.1-70B-Instruct', 'Phi-3.5-MoE-instruct'];
+      return list.length > 0 ? list : ['gpt-4o', 'gpt-4o-mini', 'Meta-Llama-3.1-70B-Instruct'];
     },
     supportsMedia: false,
     defaultRenewable: true,
@@ -219,6 +295,14 @@ const PROVIDERS: ProviderConfig[] = [
     id: 'openrouter',
     name: 'OpenRouter Free',
     modelsUrl: 'https://openrouter.ai/api/v1/auth/key',
+    chatUrl: 'https://openrouter.ai/api/v1/chat/completions',
+    defaultModels: [
+      'deepseek/deepseek-r1:free',
+      'qwen/qwen-2.5-coder-32b-instruct:free',
+      'meta-llama/llama-3.3-70b-instruct:free',
+    ],
+    dailyLimitEstimate: '~৫০–২০০ req/day (:free মডেল)',
+    estimatedDailyRuntime: 'দৈনিক ~১–২ ঘণ্টা চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: () => [
       'deepseek/deepseek-r1:free',
@@ -235,6 +319,10 @@ const PROVIDERS: ProviderConfig[] = [
     id: 'deepinfra',
     name: 'DeepInfra',
     modelsUrl: 'https://api.deepinfra.com/v1/openai/models',
+    chatUrl: 'https://api.deepinfra.com/v1/openai/chat/completions',
+    defaultModels: ['Qwen/Qwen2.5-Coder-32B-Instruct', 'meta-llama/Llama-3.3-70B-Instruct'],
+    dailyLimitEstimate: 'ফ্রি ক্রেডিট / রিকোয়েস্ট লিমিট',
+    estimatedDailyRuntime: 'ক্রেডিট শেষ না হওয়া পর্যন্ত চলবে',
     authHeader: (key) => ({ Authorization: `Bearer ${key}` }),
     parseModels: (data) => {
       const list = (data.data || []).map((m: any) => m.id);
@@ -253,6 +341,7 @@ const PROVIDERS: ProviderConfig[] = [
 ];
 
 const OPENAI_COMPATIBLE_ENDPOINTS: Record<string, string> = {
+  openai: 'https://api.openai.com/v1/chat/completions',
   requesty: 'https://router.requesty.ai/v1/chat/completions',
   deepseek: 'https://api.deepseek.com/chat/completions',
   groq: 'https://api.groq.com/openai/v1/chat/completions',
@@ -267,7 +356,35 @@ const OPENAI_COMPATIBLE_ENDPOINTS: Record<string, string> = {
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// API Response Headers থেকে রিসেট টাইমস্ট্যাম্প পার্স করা
+function extractRateLimitStats(headers: Headers, provider: ProviderConfig) {
+  const remReq = headers.get('x-ratelimit-remaining-requests');
+  const limReq = headers.get('x-ratelimit-limit-requests');
+  const remTok = headers.get('x-ratelimit-remaining-tokens');
+
+  const remainingRequests = remReq ? Number(remReq) : null;
+  const limitRequests = limReq ? Number(limReq) : null;
+  const remainingTokens = remTok ? Number(remTok) : null;
+
+  let dailyLimitText = provider.dailyLimitEstimate;
+  let estimatedDailyRuntime = provider.estimatedDailyRuntime;
+
+  if (limitRequests && !Number.isNaN(limitRequests)) {
+    dailyLimitText = `${limitRequests.toLocaleString()} req limit (${
+      remainingRequests !== null ? `${remainingRequests} বাকি` : 'Active'
+    })`;
+    const estHours = Math.max(0.5, Math.min(24, Number((limitRequests / 180).toFixed(1))));
+    estimatedDailyRuntime = `দৈনিক ~${estHours} ঘণ্টা চলবে (প্রতি মিনিটে ~৩ মেসেজ হিসাবে)`;
+  }
+
+  return {
+    dailyLimitText,
+    remainingRequests: remainingRequests !== null && !Number.isNaN(remainingRequests) ? remainingRequests : null,
+    limitRequests: limitRequests !== null && !Number.isNaN(limitRequests) ? limitRequests : null,
+    remainingTokens: remainingTokens !== null && !Number.isNaN(remainingTokens) ? remainingTokens : null,
+    estimatedDailyRuntime,
+  };
+}
+
 function parseHeaderResetTime(headers: Headers, fallbackHours: number): number {
   const retryAfter = headers.get('retry-after');
   if (retryAfter) {
@@ -282,9 +399,9 @@ function parseHeaderResetTime(headers: Headers, fallbackHours: number): number {
   if (resetHeader) {
     const num = Number(resetHeader);
     if (!Number.isNaN(num)) {
-      if (num > 1e12) return num; // ms timestamp
-      if (num > 1e9) return num * 1000; // unix seconds
-      return Date.now() + num * 1000; // relative seconds
+      if (num > 1e12) return num;
+      if (num > 1e9) return num * 1000;
+      return Date.now() + num * 1000;
     }
     const hourMatch = resetHeader.match(/(\d+)h/);
     const minMatch = resetHeader.match(/(\d+)m/);
@@ -297,34 +414,139 @@ function parseHeaderResetTime(headers: Headers, fallbackHours: number): number {
   return Date.now() + (fallbackHours || 24) * 3600 * 1000;
 }
 
-export async function detectApiKeyClient(apiKey: string) {
+// লাইভ ১-টোকেন চ্যাট পিং দিয়ে ভেরিফিকেশন (যদি /models এন্ডপয়েন্ট কাজ না করে)
+async function verifyViaLiveChatPing(
+  provider: ProviderConfig,
+  cleanKey: string
+): Promise<{ ok: boolean; headers?: Headers; status?: number }> {
+  if (provider.id === 'gemini' || provider.id === 'cohere') return { ok: false };
+  try {
+    const res = await fetch(provider.chatUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cleanKey}`,
+      },
+      body: JSON.stringify({
+        model: provider.defaultModels[0],
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 1,
+      }),
+    });
+    // 200 OK মানে ভ্যালিড; 429 মানে ভ্যালিড কিন্তু সাময়িক রেট লিমিট
+    if (res.ok || res.status === 429) {
+      return { ok: true, headers: res.headers, status: res.status };
+    }
+    return { ok: false, status: res.status };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function detectApiKeyClient(
+  apiKey: string,
+  options?: {
+    manualProviderId?: string;
+    customBaseUrl?: string;
+    customModelName?: string;
+  }
+) {
   const cleanKey = (apiKey || '').trim();
   if (!cleanKey) {
     throw new Error('API Key খালি রাখা যাবে না');
   }
 
+  // ১. কাস্টম / যেকোনো নতুন OpenAI-Compatible API সাইটের জন্য
+  if (options?.manualProviderId === 'custom' || options?.customBaseUrl?.trim()) {
+    let endpoint = (options?.customBaseUrl || '').trim();
+    if (!endpoint) {
+      throw new Error('কাস্টম API-এর জন্য Base URL (যেমন: https://api.example.com/v1) দিন।');
+    }
+    if (!endpoint.endsWith('/chat/completions')) {
+      endpoint = endpoint.replace(/\/+$/, '') + '/chat/completions';
+    }
+    const modelName = (options?.customModelName || '').trim() || 'gpt-4o-mini';
+
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cleanKey}`,
+        },
+        body: JSON.stringify({
+          model: modelName,
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: 1,
+        }),
+      });
+
+      if (!res.ok && res.status !== 429) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`কাস্টম API কানেক্ট হয়নি (${res.status}): ${errText.slice(0, 80)}`);
+      }
+
+      const limReq = res.headers.get('x-ratelimit-limit-requests');
+      const remReq = res.headers.get('x-ratelimit-remaining-requests');
+
+      return {
+        valid: true,
+        providerId: 'custom',
+        providerName: new URL(endpoint).hostname.replace('api.', ''),
+        customBaseUrl: endpoint,
+        models: [modelName],
+        supportsMedia: false,
+        defaultRenewable: true,
+        defaultResetHours: 24,
+        quotaInfo: {
+          dailyLimitText: limReq
+            ? `${limReq} req limit (${remReq || '?'} বাকি)`
+            : 'Custom Free/Limited Quota',
+          remainingRequests: remReq ? Number(remReq) : null,
+          limitRequests: limReq ? Number(limReq) : null,
+          remainingTokens: null,
+          estimatedDailyRuntime: 'দৈনিক ~১–৩ ঘণ্টা (প্রোভাইডার লিমিট অনুযায়ী)',
+          verifiedVia: 'custom' as const,
+        },
+      };
+    } catch (err: any) {
+      throw new Error(err.message || 'কাস্টম API URL ভেরিফাই করা যায়নি।');
+    }
+  }
+
+  // ২. প্রিফিক্স ও ম্যানুয়াল সিলেকশন অনুযায়ী অগ্রাধিকার নির্ধারণ
   const prioritized = [...PROVIDERS].sort((a, b) => {
+    if (options?.manualProviderId && options.manualProviderId !== 'auto') {
+      if (a.id === options.manualProviderId) return -1;
+      if (b.id === options.manualProviderId) return 1;
+    }
     const getPriority = (pId: string) => {
       if ((cleanKey.startsWith('AIza') || cleanKey.startsWith('AQ.')) && pId === 'gemini')
         return 100;
-      if (cleanKey.startsWith('rqsty-') && pId === 'requesty') return 100;
+      if (cleanKey.startsWith('hf_') && pId === 'huggingface') return 100;
+      if (UUID_REGEX.test(cleanKey) && pId === 'sambanova') return 100;
+      if (cleanKey.startsWith('sk-proj-') && pId === 'openai') return 100;
       if (cleanKey.startsWith('sk-or-v1-') && pId === 'openrouter') return 100;
-      if (cleanKey.startsWith('sk-') && !cleanKey.startsWith('sk-or-') && pId === 'deepseek')
-        return 95;
+      if (cleanKey.startsWith('rqsty-') && pId === 'requesty') return 100;
       if (cleanKey.startsWith('gsk_') && pId === 'groq') return 100;
       if (cleanKey.startsWith('mstrl_') && pId === 'mistral') return 100;
       if (cleanKey.startsWith('cpk_') && pId === 'chutes') return 100;
-      if (cleanKey.startsWith('hf_') && pId === 'huggingface') return 100;
       if ((cleanKey.startsWith('ghp_') || cleanKey.startsWith('github_pat_')) && pId === 'github')
         return 100;
-      if (UUID_REGEX.test(cleanKey) && pId === 'sambanova') return 100;
       if (/^[a-zA-Z0-9]{40}$/.test(cleanKey) && pId === 'cohere') return 100;
+      if (cleanKey.startsWith('sk-') && (pId === 'openai' || pId === 'deepseek')) return 90;
       return 0;
     };
     return getPriority(b.id) - getPriority(a.id);
   });
 
-  for (const provider of prioritized) {
+  const candidatesToCheck =
+    options?.manualProviderId && options.manualProviderId !== 'auto'
+      ? prioritized.filter((p) => p.id === options.manualProviderId)
+      : prioritized;
+
+  for (const provider of candidatesToCheck) {
+    // ধাপ ক: /models এন্ডপয়েন্ট দিয়ে দ্রুত যাচাই
     try {
       const url =
         provider.id === 'gemini'
@@ -341,25 +563,51 @@ export async function detectApiKeyClient(apiKey: string) {
 
       if (res.ok) {
         const data = await res.json();
-        const models = provider.parseModels(data);
-        if (models.length > 0) {
-          return {
-            valid: true,
-            providerId: provider.id,
-            providerName: provider.name,
-            models,
-            supportsMedia: provider.supportsMedia,
-            defaultRenewable: provider.defaultRenewable,
-            defaultResetHours: provider.defaultResetHours,
-          };
-        }
+        const parsedModels = provider.parseModels(data);
+        const finalModels = parsedModels.length > 0 ? parsedModels : provider.defaultModels;
+        const stats = extractRateLimitStats(res.headers, provider);
+
+        return {
+          valid: true,
+          providerId: provider.id,
+          providerName: provider.name,
+          models: finalModels,
+          supportsMedia: provider.supportsMedia,
+          defaultRenewable: provider.defaultRenewable,
+          defaultResetHours: provider.defaultResetHours,
+          quotaInfo: {
+            ...stats,
+            verifiedVia: 'models-api' as const,
+          },
+        };
       }
     } catch {
-      // পরের প্রোভাইডার চেক করবে
+      // /models ব্যর্থ হলে লাইভ চ্যাট পিং দিয়ে চেষ্টা করবে
+    }
+
+    // ধাপ খ: /models ব্লক বা CORS থাকলে সরাসরি ১-টোকেন লাইভ চ্যাট পিং দিয়ে যাচাই (OpenAI, SambaNova, HuggingFace-এর জন্য কার্যকর)
+    const ping = await verifyViaLiveChatPing(provider, cleanKey);
+    if (ping.ok && ping.headers) {
+      const stats = extractRateLimitStats(ping.headers, provider);
+      return {
+        valid: true,
+        providerId: provider.id,
+        providerName: provider.name,
+        models: provider.defaultModels,
+        supportsMedia: provider.supportsMedia,
+        defaultRenewable: provider.defaultRenewable,
+        defaultResetHours: provider.defaultResetHours,
+        quotaInfo: {
+          ...stats,
+          verifiedVia: 'live-ping' as const,
+        },
+      };
     }
   }
 
-  throw new Error('API Key-টি ভ্যালিড নয় অথবা সাপোর্টেড ১২টি ফ্রি প্রোভাইডারের সাথে মেলেনি।');
+  throw new Error(
+    'API Key-টি ভেরিফাই করা যায়নি! কী-টি সঠিক কি না দেখুন অথবা পাশের ড্রপডাউন থেকে প্রোভাইডার / "Custom API URL" সিলেক্ট করুন।'
+  );
 }
 
 function getCandidateModelsForSlot(keyItem: KeyEntry, preferredModel?: string): string[] {
@@ -548,9 +796,10 @@ async function streamOpenAICompatible(
   systemPrompt: string | undefined,
   onDelta: (delta: string) => void,
   shouldStopForRotation: () => boolean,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  customBaseUrl?: string
 ): Promise<StreamResult> {
-  const endpoint = OPENAI_COMPATIBLE_ENDPOINTS[providerId];
+  const endpoint = customBaseUrl || OPENAI_COMPATIBLE_ENDPOINTS[providerId];
   if (!endpoint) {
     return {
       text: '',
@@ -855,7 +1104,8 @@ export async function streamChatWithAutoSwitch(params: {
           systemPrompt,
           handleDelta,
           shouldStopForRotation,
-          callbacks.signal
+          callbacks.signal,
+          keyItem.customBaseUrl
         );
       }
 
@@ -919,7 +1169,6 @@ export async function streamChatWithAutoSwitch(params: {
         if (stepResult.errorStatus === 400 || stepResult.errorStatus === 404) {
           continue;
         }
-        // 402 = এককালীন ব্যালেন্স/ক্রেডিট শেষ (কখনো রিনিউ হবে না)
         if (stepResult.errorStatus === 402 || keyItem.isRenewable === false) {
           failures.push({
             keyId: keyItem.id,
@@ -928,7 +1177,6 @@ export async function streamChatWithAutoSwitch(params: {
           });
           break;
         }
-        // 429 / 403 = সাময়িক কোটা শেষ (নির্দিষ্ট ঘণ্টা পর রিসেট হবে)
         if (stepResult.errorStatus === 429 || stepResult.errorStatus === 403) {
           const fallbackHours = keyItem.resetIntervalHours || 24;
           failures.push({
