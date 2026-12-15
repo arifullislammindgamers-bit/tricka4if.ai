@@ -20,6 +20,7 @@ import {
   Download,
   Upload,
   ShieldAlert,
+  Gauge,
 } from 'lucide-react';
 import { ApiKeyRecord, AppSettings } from '../types';
 import { FREE_AI_PROVIDERS } from '../data/freeProviders';
@@ -65,6 +66,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
 }) => {
   const [rawKey, setRawKey] = useState('');
   const [customLabel, setCustomLabel] = useState('');
+  const [selectedProviderMode, setSelectedProviderMode] = useState<string>('auto');
+  const [customBaseUrl, setCustomBaseUrl] = useState('');
+  const [customModelName, setCustomModelName] = useState('');
   const [renewPolicy, setRenewPolicy] = useState<'auto' | 'daily-24h' | 'hourly-1h' | 'no-renew'>(
     'auto'
   );
@@ -81,7 +85,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
     setSystemPromptDraft(settings.systemPrompt || '');
   }, [settings.systemPrompt]);
 
-  // প্রতি সেকেন্ডে লাইভ রিসেট কাউন্টডাউন আপডেট
   useEffect(() => {
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
@@ -121,7 +124,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
     setStatusMsg(null);
 
     try {
-      const data = await detectApiKeyClient(trimmed);
+      const data = await detectApiKeyClient(trimmed, {
+        manualProviderId: selectedProviderMode,
+        customBaseUrl: selectedProviderMode === 'custom' ? customBaseUrl : undefined,
+        customModelName: selectedProviderMode === 'custom' ? customModelName : undefined,
+      });
 
       const isRenewable =
         renewPolicy === 'no-renew'
@@ -146,6 +153,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         apiKey: trimmed,
         providerId: data.providerId,
         providerName: data.providerName,
+        ...(data.customBaseUrl ? { customBaseUrl: data.customBaseUrl } : {}),
         models: data.models || [],
         supportsMedia: Boolean(data.supportsMedia),
         isActive: true,
@@ -156,6 +164,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         isRenewable,
         resetIntervalHours,
         nextResetAt: isRenewable ? currentTs + resetIntervalHours * 3600 * 1000 : null,
+        quotaInfo: data.quotaInfo,
         usage: {
           promptTokens: 0,
           completionTokens: 0,
@@ -167,12 +176,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
       await onAddKey(newRecord);
       setRawKey('');
       setCustomLabel('');
+      setCustomBaseUrl('');
+      setCustomModelName('');
+      setSelectedProviderMode('auto');
       setRenewPolicy('auto');
       setStatusMsg({
         type: 'success',
-        text: `সফল! Slot #${apiKeys.length + 1} (${data.providerName}) যুক্ত হয়েছে — ${
-          isRenewable ? `প্রতি ${resetIntervalHours}ঘ পর রিসেট` : 'এককালীন ক্রেডিট (রিনিউ হবে না)'
-        }।`,
+        text: `সফল! ${data.providerName} যুক্ত হয়েছে • লিমিট: ${data.quotaInfo.dailyLimitText} (${data.quotaInfo.estimatedDailyRuntime})`,
       });
     } catch (err: any) {
       setStatusMsg({ type: 'error', text: err.message || 'সংযোগ ত্রুটি হয়েছে।' });
@@ -272,10 +282,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
             <div>
               <h1 className="text-lg sm:text-xl font-bold tracking-wide text-white">
-                TRICK A4IF <span className="text-cyan-400">35-SLOT AUTO-SLEEP ENGINE</span>
+                TRICK A4IF <span className="text-cyan-400">UNIVERSAL 35-SLOT ENGINE</span>
               </h1>
               <p className="text-xs text-gray-400 mt-0.5">
-                লাইভ রিসেট কাউন্টডাউন, নন-রিনিউয়েবল ক্রেডিট ডিটেক্টর ও স্বয়ংক্রিয় স্লট রোটেশন
+                যেকোনো ফ্রি বা কাস্টম API যুক্ত করুন, ডেইলি কোটা/লিমিট এবং কতক্ষণ চলবে তা লাইভ দেখুন
               </p>
             </div>
           </div>
@@ -326,7 +336,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <div>
           <div className="flex flex-wrap items-center justify-between text-xs mb-1.5 gap-2">
             <span className="text-gray-300 font-medium">
-              ৩৫-মডেল/স্লট টার্গেট প্রগ্রেস:{' '}
+              ৩৫-স্লট টার্গেট প্রগ্রেস:{' '}
               <strong className="text-cyan-400">{apiKeys.length} / 35</strong> টি যুক্ত হয়েছে
             </span>
             <span className="text-gray-400">
@@ -441,65 +451,114 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       </div>
 
-      {/* নতুন স্লট / API Key যুক্ত করার ফর্ম */}
-      <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-5 sm:p-6">
-        <h2 className="text-base sm:text-lg font-semibold text-white mb-1 flex items-center gap-2">
-          <Plus className="w-5 h-5 text-cyan-400" />
-          নতুন AI স্লট যুক্ত করুন (রিসেট টাইপসহ)
-        </h2>
-        <p className="text-xs sm:text-sm text-gray-400 mb-4">
-          যেকোনো ভেরিফাইড ফ্রি AI সাইটের API Key পেস্ট করুন। সিস্টেম অটোমেটিক রিসেট সময় ও প্রোভাইডার চিনে নেবে।
-        </p>
+      {/* Universal API Key যুক্ত করার ফর্ম */}
+      <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-5 sm:p-6 space-y-4">
+        <div>
+          <h2 className="text-base sm:text-lg font-semibold text-white mb-1 flex items-center gap-2">
+            <Plus className="w-5 h-5 text-cyan-400" />
+            যেকোনো ফ্রি বা কাস্টম API Key যুক্ত করুন (Universal Connector)
+          </h2>
+          <p className="text-xs sm:text-sm text-gray-400">
+            OpenAI, SambaNova, Hugging Face, Gemini বা যেকোনো নতুন ফ্রি সাইটের API পেস্ট করুন—লাইভ পিং দিয়ে ভ্যালিডেশন ও ডেইলি লিমিট বের হয়ে যাবে।
+          </p>
+        </div>
 
-        <form onSubmit={handleDetectAndSave} className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <input
-            type="text"
-            value={customLabel}
-            onChange={(e) => setCustomLabel(e.target.value)}
-            placeholder={`স্লট নাম (যেমন: Slot #${apiKeys.length + 1})`}
-            className="md:col-span-3 bg-[#0d0e11] border border-[#2e323d] rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-cyan-500"
-          />
-          <input
-            type="password"
-            required
-            value={rawKey}
-            onChange={(e) => setRawKey(e.target.value)}
-            placeholder="API Key পেস্ট করুন (AQ..., AIza..., rqsty-..., gsk_..., mstrl_..., cpk_...)"
-            className="md:col-span-4 bg-[#0d0e11] border border-[#2e323d] rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-cyan-500 font-mono"
-          />
-          <select
-            value={renewPolicy}
-            onChange={(e) => setRenewPolicy(e.target.value as any)}
-            title="রিসেট পলিসি নির্বাচন করুন"
-            className="md:col-span-3 bg-[#0d0e11] border border-[#2e323d] rounded-xl px-3 py-3 text-xs sm:text-sm text-gray-200 focus:outline-none focus:border-cyan-500"
-          >
-            <option value="auto">রিসেট: অটো-ডিটেক্ট</option>
-            <option value="daily-24h">প্রতি ২৪ ঘণ্টায় রিসেট হয়</option>
-            <option value="hourly-1h">প্রতি ১ ঘণ্টায় রিসেট হয়</option>
-            <option value="no-renew">রিনিউ হবে না (এককালীন ক্রেডিট)</option>
-          </select>
-          <button
-            type="submit"
-            disabled={detecting}
-            className="md:col-span-2 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-semibold rounded-xl px-4 py-3 text-sm flex items-center justify-center gap-2 transition"
-          >
-            {detecting ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                যাচাই হচ্ছে...
-              </>
-            ) : (
-              <>
-                <Plus className="w-4 h-4" />
-                যুক্ত করুন
-              </>
-            )}
-          </button>
+        <form onSubmit={handleDetectAndSave} className="space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+            <select
+              value={selectedProviderMode}
+              onChange={(e) => setSelectedProviderMode(e.target.value)}
+              className="md:col-span-3 bg-[#0d0e11] border border-[#2e323d] rounded-xl px-3 py-3 text-xs sm:text-sm text-cyan-300 font-medium focus:outline-none focus:border-cyan-500"
+            >
+              <option value="auto">⚡ Auto-Detect Provider</option>
+              <option value="openai">OpenAI Official (sk-...)</option>
+              <option value="sambanova">SambaNova Cloud</option>
+              <option value="huggingface">Hugging Face (hf_...)</option>
+              <option value="gemini">Google AI Studio (Gemini)</option>
+              <option value="groq">Groq Cloud (gsk_...)</option>
+              <option value="requesty">Requesty AI (rqsty-...)</option>
+              <option value="deepseek">DeepSeek Official</option>
+              <option value="mistral">Mistral AI (mstrl_...)</option>
+              <option value="chutes">Chutes AI (cpk_...)</option>
+              <option value="cohere">Cohere AI</option>
+              <option value="github">GitHub Models</option>
+              <option value="openrouter">OpenRouter (sk-or-...)</option>
+              <option value="deepinfra">DeepInfra</option>
+              <option value="custom">🌐 Custom / Any New Free API</option>
+            </select>
+
+            <input
+              type="password"
+              required
+              value={rawKey}
+              onChange={(e) => setRawKey(e.target.value)}
+              placeholder="আপনার API Key পেস্ট করুন..."
+              className="md:col-span-4 bg-[#0d0e11] border border-[#2e323d] rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-cyan-500 font-mono"
+            />
+
+            <select
+              value={renewPolicy}
+              onChange={(e) => setRenewPolicy(e.target.value as any)}
+              className="md:col-span-3 bg-[#0d0e11] border border-[#2e323d] rounded-xl px-3 py-3 text-xs sm:text-sm text-gray-200 focus:outline-none focus:border-cyan-500"
+            >
+              <option value="auto">রিসেট: অটো-ডিটেক্ট</option>
+              <option value="daily-24h">প্রতি ২৪ ঘণ্টায় রিসেট</option>
+              <option value="hourly-1h">প্রতি ১ ঘণ্টায় রিসেট</option>
+              <option value="no-renew">রিনিউ হবে না (এককালীন)</option>
+            </select>
+
+            <button
+              type="submit"
+              disabled={detecting}
+              className="md:col-span-2 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-semibold rounded-xl px-4 py-3 text-sm flex items-center justify-center gap-2 transition"
+            >
+              {detecting ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  চেক হচ্ছে...
+                </>
+              ) : (
+                <>
+                  <Plus className="w-4 h-4" />
+                  যুক্ত করুন
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* কাস্টম API সিলেক্ট করলে Base URL এবং Model Name ইনপুট বক্স */}
+          {selectedProviderMode === 'custom' && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3.5 rounded-xl bg-[#0d0e11] border border-cyan-500/30">
+              <input
+                type="url"
+                required
+                value={customBaseUrl}
+                onChange={(e) => setCustomBaseUrl(e.target.value)}
+                placeholder="Base URL (যেমন: https://api.together.xyz/v1)"
+                className="bg-[#16181d] border border-[#2e323d] rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-cyan-500"
+              />
+              <input
+                type="text"
+                required
+                value={customModelName}
+                onChange={(e) => setCustomModelName(e.target.value)}
+                placeholder="Model ID (যেমন: meta-llama/Llama-3.3-70B-Instruct)"
+                className="bg-[#16181d] border border-[#2e323d] rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-cyan-500 font-mono"
+              />
+              <input
+                type="text"
+                value={customLabel}
+                onChange={(e) => setCustomLabel(e.target.value)}
+                placeholder="স্লটের নাম (ঐচ্ছিক)"
+                className="bg-[#16181d] border border-[#2e323d] rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+          )}
         </form>
 
         {statusMsg && (
           <div
-            className={`mt-4 p-3 rounded-xl text-xs sm:text-sm flex items-center gap-2 ${
+            className={`p-3 rounded-xl text-xs sm:text-sm flex items-center gap-2 ${
               statusMsg.type === 'success'
                 ? 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300'
                 : 'bg-red-500/10 border border-red-500/30 text-red-300'
@@ -515,38 +574,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
         )}
       </div>
 
-      {/* কাস্টম সিস্টেম ইনস্ট্রাকশন */}
-      <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-5 sm:p-6">
-        <div className="flex items-center justify-between mb-2">
-          <h3 className="text-sm sm:text-base font-semibold text-white flex items-center gap-2">
-            <Sliders className="w-4 h-4 text-cyan-400" />
-            Custom AI System Instruction (ঐচ্ছিক)
-          </h3>
-          <button
-            onClick={handleSaveSystemPrompt}
-            className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/30 text-cyan-300 text-xs font-medium transition"
-          >
-            {promptSaved ? '✓ সেভ হয়েছে' : 'ইনস্ট্রাকশন সেভ করুন'}
-          </button>
-        </div>
-        <textarea
-          rows={2}
-          value={systemPromptDraft}
-          onChange={(e) => setSystemPromptDraft(e.target.value)}
-          placeholder="যেমন: তুমি TRICK A4IF-এর প্রো কোডিং অ্যাসিস্ট্যান্ট। সবসময় সম্পূর্ণ এবং নির্ভুল কোড দেবে..."
-          className="w-full bg-[#0d0e11] border border-[#2e323d] rounded-xl p-3 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-cyan-500"
-        />
-      </div>
-
-      {/* সংযুক্ত স্লট ও লাইভ রিসেট টাইমার লিস্ট */}
+      {/* সংযুক্ত স্লট ও লাইভ রিসেট + ডেইলি লিমিট মনিটর */}
       <div className="space-y-3">
         <h3 className="text-base font-semibold text-white">
-          সংযুক্ত AI স্লট ও রিসেট টাইম মনিটর ({apiKeys.length} / 35)
+          সংযুক্ত AI স্লট, ডেইলি কোটা ও রিসেট মনিটর ({apiKeys.length} / 35)
         </h3>
 
         {apiKeys.length === 0 ? (
           <div className="bg-[#16181d] border border-dashed border-[#2e323d] rounded-2xl p-8 text-center text-gray-400 text-sm">
-            এখনো কোনো স্লট যুক্ত করা হয়নি। নিচের ১২টি ফ্রি প্রোভাইডার থেকে কী নিয়ে উপরে পেস্ট করুন।
+            এখনো কোনো স্লট যুক্ত করা হয়নি। উপরে আপনার API Key পেস্ট করে ভেরিফাই করুন।
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4">
@@ -587,11 +623,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         <span className="text-xs px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
                           {item.providerName}
                         </span>
-                        {item.supportsMedia && (
-                          <span className="text-xs px-2.5 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                            ভিডিও ও ফাইল
-                          </span>
-                        )}
 
                         {isExhaustedNoRenew ? (
                           <span className="text-xs px-2.5 py-0.5 rounded-full bg-red-500/20 text-red-300 border border-red-500/30 inline-flex items-center gap-1 font-semibold">
@@ -631,7 +662,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           {isSleeping && (
                             <button
                               onClick={() => onWakeKey(item.id)}
-                              title="এখনই স্লিপ থেকে জাগান"
                               className="px-2.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-xs font-medium flex items-center gap-1 transition"
                             >
                               <Sun className="w-3.5 h-3.5" />
@@ -668,9 +698,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </div>
                   </div>
 
+                  {/* ডেইলি লিমিট ও কতক্ষণ চলবে বার */}
+                  {item.quotaInfo && (
+                    <div className="mt-3 rounded-xl px-3.5 py-2.5 bg-cyan-500/10 border border-cyan-500/20 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="flex items-center gap-1.5 text-cyan-300 font-medium">
+                        <Gauge className="w-3.5 h-3.5 shrink-0" />
+                        <span>কোটা ও লিমিট: {item.quotaInfo.dailyLimitText}</span>
+                      </span>
+                      <span className="text-emerald-300 font-semibold">
+                        ⏱ {item.quotaInfo.estimatedDailyRuntime}
+                      </span>
+                    </div>
+                  )}
+
                   {/* লাইভ রিসেট কাউন্টডাউন বা Non-Renewable স্ট্যাটাস বার */}
                   <div
-                    className={`mt-3 rounded-xl px-3.5 py-2.5 border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                    className={`mt-2 rounded-xl px-3.5 py-2 border flex flex-wrap items-center justify-between gap-2 text-xs ${
                       isNonRenewable
                         ? 'bg-rose-500/10 border-rose-500/25 text-rose-300'
                         : 'bg-[#0d0e11] border-[#222630] text-gray-300'
@@ -687,8 +730,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       </>
                     ) : (
                       <>
-                        <span className="flex items-center gap-1.5 text-cyan-300">
-                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <span className="flex items-center gap-1.5 text-gray-300">
+                          <Clock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
                           <span>
                             {isSleeping
                               ? 'লিমিট রিসেট হতে বাকি:'
@@ -747,16 +790,35 @@ export const Dashboard: React.FC<DashboardProps> = ({
         )}
       </div>
 
-      {/* কার্ড ছাড়া ফ্রি API সাইট লিস্ট */}
+      {/* কাস্টম সিস্টেম ইনস্ট্রাকশন */}
+      <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-5 sm:p-6">
+        <div className="flex items-center justify-between mb-2">
+          <h3 className="text-sm sm:text-base font-semibold text-white flex items-center gap-2">
+            <Sliders className="w-4 h-4 text-cyan-400" />
+            Custom AI System Instruction (ঐচ্ছিক)
+          </h3>
+          <button
+            onClick={handleSaveSystemPrompt}
+            className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/30 text-cyan-300 text-xs font-medium transition"
+          >
+            {promptSaved ? '✓ সেভ হয়েছে' : 'ইনস্ট্রাকশন সেভ করুন'}
+          </button>
+        </div>
+        <textarea
+          rows={2}
+          value={systemPromptDraft}
+          onChange={(e) => setSystemPromptDraft(e.target.value)}
+          placeholder="যেমন: তুমি TRICK A4IF-এর প্রো কোডিং অ্যাসিস্ট্যান্ট। সবসময় সম্পূর্ণ এবং নির্ভুল কোড দেবে..."
+          className="w-full bg-[#0d0e11] border border-[#2e323d] rounded-xl p-3 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-cyan-500"
+        />
+      </div>
+
+      {/* ফ্রি API সাইট লিস্ট */}
       <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-5 sm:p-6">
         <h3 className="text-base sm:text-lg font-semibold text-white mb-1">
-          কার্ড ও বিদেশি নম্বর ছাড়া ফ্রি API পাওয়া যায় এমন ১২টি যাচাইকৃত AI সোর্স
+          ভেরিফাইড ফ্রি API সোর্সসমূহ (রিসেট ও লিমিট তথ্যসহ)
         </h3>
-        <p className="text-xs sm:text-sm text-gray-400 mb-4">
-          প্রতিটি সাইট থেকে ২–৩টি আলাদা অ্যাকাউন্টের API Key যুক্ত করলেই আপনার ৩৫টি স্লট পূর্ণ হয়ে যাবে:
-        </p>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 mt-4">
           {FREE_AI_PROVIDERS.map((site) => (
             <div
               key={site.id}
@@ -797,10 +859,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
           ))}
         </div>
-      </div>
-
-      <div className="text-center text-xs text-gray-500 pt-2">
-        Engineered & Branded by <span className="text-cyan-400 font-semibold">TRICK A4IF</span>
       </div>
     </div>
   );
