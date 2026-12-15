@@ -13,8 +13,8 @@ const ALLOWED_EXTENSIONS = [
   '.md',
 ];
 
-const MAX_DOCUMENT_BYTES = 15 * 1024 * 1024; // 15 MB
-const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_DOCUMENT_BYTES = 15 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 
 const ALLOWED_VIDEO_MIMES = [
   'video/mp4',
@@ -200,10 +200,11 @@ export function normalizeStreamingMarkdown(raw: string): string {
 
   for (const line of lines) {
     const match = line.match(/^\s{0,3}(`{3,}|~{3,})/);
-    if (!match) continue;
+    const marker = match?.[1];
+    if (!marker) continue;
 
-    const marker = match[1];
     const char = marker[0];
+    if (!char) continue;
 
     if (!fenceChar) {
       fenceChar = char;
@@ -214,7 +215,7 @@ export function normalizeStreamingMarkdown(raw: string): string {
     }
   }
 
-  if (fenceChar) {
+  if (fenceChar && fenceLength > 0) {
     return `${raw}\n${fenceChar.repeat(fenceLength)}`;
   }
 
