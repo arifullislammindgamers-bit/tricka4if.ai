@@ -11,15 +11,24 @@ export function getOrderedCandidateKeys(
   nextActiveKeyId: string | null;
 } {
   const now = Date.now();
-  const runLimitMs = (settings.runDurationMinutes || 90) * 60 * 1000; // ডিফল্ট ১.৫ ঘণ্টা (৯০ মিনিট)
+  const runLimitMs = (settings.runDurationMinutes || 90) * 60 * 1000;
 
-  // যেসব কী সক্রিয় এবং স্লিপ/কুলডাউন টাইম পার হয়ে গেছে সেগুলো ফিল্টার করা
-  let available = keys.filter(
-    (k) => k.isActive && (!k.cooldownUntil || k.cooldownUntil <= now)
-  );
+  // ১. যেসব কী সক্রিয়, নন-রিনিউয়েবল ডেড নয় এবং স্লিপ/রিসেট টাইম পার হয়ে গেছে সেগুলো ফিল্টার করা
+  let available = keys.filter((k) => {
+    if (!k.isActive) return false;
+    if (k.sleepReason === 'exhausted-no-renew') return false;
+
+    const cooldownExpired = !k.cooldownUntil || k.cooldownUntil <= now;
+    const resetExpired = !k.nextResetAt || k.nextResetAt <= now;
+
+    // যদি কুলডাউনে থাকে এবং রিসেট টাইম এখনো বাকি থাকে, তবে স্কিপ করবে
+    if (!cooldownExpired && !resetExpired) return false;
+
+    return true;
+  });
 
   if (requireMedia) {
-    available = available.filter((k) => k.providerId === 'gemini');
+    available = available.filter((k) => k.providerId === 'gemini' || k.supportsMedia);
   }
 
   if (available.length === 0) {
@@ -31,7 +40,7 @@ export function getOrderedCandidateKeys(
     };
   }
 
-  // নির্দিষ্ট মডেল সিলেক্ট করা থাকলে সেই মডেল সাপোর্ট করা কী আগে রাখবে
+  // ২. নির্দিষ্ট মডেল সিলেক্ট করা থাকলে সেই মডেল সাপোর্ট করা কী আগে রাখবে
   if (settings.selectedModel && settings.selectedModel !== 'auto') {
     const matching = available.filter((k) => k.models.includes(settings.selectedModel));
     const others = available.filter((k) => !k.models.includes(settings.selectedModel));
@@ -43,7 +52,7 @@ export function getOrderedCandidateKeys(
 
   const currentKey = available[currentActiveIndex];
 
-  // ১–২ ঘণ্টা পূর্ণ হলে বর্তমান কী-টিকে Auto-Sleep-এ পাঠিয়ে পরের কী চালু করা
+  // ৩. ১–২ ঘণ্টা পূর্ণ হলে বর্তমান কী-টিকে Auto-Sleep-এ পাঠিয়ে পরের কী চালু করা
   if (
     settings.autoRotation1Hr &&
     available.length > 1 &&
@@ -59,7 +68,7 @@ export function getOrderedCandidateKeys(
     return {
       orderedKeys: rotatedList,
       didRotateByTime: true,
-      sleptKeyId: currentKey.id, // এই কী-টি এখন অটো-স্লিপে চলে যাবে
+      sleptKeyId: currentKey.id,
       nextActiveKeyId: rotatedList[0].id,
     };
   }
