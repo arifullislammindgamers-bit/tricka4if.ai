@@ -6,16 +6,15 @@ import {
   generateServerStorageId,
   SIZE_LIMITS,
   validateBackendFileBuffer,
-} from '../file-validation';
+} from '../index';
 
 const app = Fastify({
   logger: true,
 });
 
-// Enforce hard transport body ceiling at Fastify / multipart level before buffering
 app.register(multipart, {
   limits: {
-    fileSize: SIZE_LIMITS.VIDEO_BYTES, // 50 MB hard ceiling
+    fileSize: SIZE_LIMITS.VIDEO_BYTES,
     files: 1,
   },
 });
@@ -51,7 +50,6 @@ app.post('/api/upload', async (request, reply) => {
     });
   }
 
-  // Generate opaque server-side storage key (never trust client filename for storage path)
   const ext = extractNormalizedExtension(validation.normalizedFilename);
   const storageId = generateServerStorageId(ext);
 
@@ -60,8 +58,6 @@ app.post('/api/upload', async (request, reply) => {
       ? Buffer.from(validation.sanitizedSvg, 'utf8')
       : Buffer.from(buffer);
 
-  // Save payloadToStore to isolated object storage under key `uploads/${storageId}`
-  // with Content-Type: application/octet-stream (or safe type) and Content-Disposition: attachment
   return reply.code(200).send({
     ok: true,
     storageId,
