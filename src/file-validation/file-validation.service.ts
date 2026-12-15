@@ -24,7 +24,7 @@ function resolveEffectiveLimit(defaultLimit: number, overrideLimit?: number): nu
     return defaultLimit;
   }
   if (typeof overrideLimit !== 'number' || !Number.isFinite(overrideLimit) || overrideLimit <= 0) {
-    return -1; // Signal invalid override
+    return -1;
   }
   return Math.min(defaultLimit, Math.floor(overrideLimit));
 }
@@ -80,7 +80,6 @@ export async function validateBackendFileBuffer(
   const bytes = new Uint8Array(buffer);
   const magicType = detectBinaryMagicType(bytes);
 
-  // 1. SVG handling (must always use trusted sanitizer adapter, never raw)
   if (ext === '.svg') {
     const svgLimit = resolveEffectiveLimit(SIZE_LIMITS.SVG_BYTES, options.maxBytesLimit);
     if (svgLimit < 0 || bytes.byteLength > svgLimit) {
@@ -127,7 +126,6 @@ export async function validateBackendFileBuffer(
     };
   }
 
-  // 2. Binary media/document formats detected by actual content signature
   if (magicType === 'image/png') {
     const limit = resolveEffectiveLimit(SIZE_LIMITS.DOCUMENT_BYTES, options.maxBytesLimit);
     const matchesExt = doesContentMatchExtension('image/png', ext);
@@ -142,7 +140,7 @@ export async function validateBackendFileBuffer(
       };
     }
     const pngCheck = validatePngStructure(bytes, maxPixels);
-    const ok = pngCheck.ok && matchesExt;
+    const ok = pngCheck.valid && matchesExt;
     return {
       valid: ok,
       detectedType: 'image/png',
@@ -167,7 +165,7 @@ export async function validateBackendFileBuffer(
       };
     }
     const jpegCheck = validateJpegStructure(bytes, maxPixels);
-    const ok = jpegCheck.ok && matchesExt;
+    const ok = jpegCheck.valid && matchesExt;
     return {
       valid: ok,
       detectedType: 'image/jpeg',
@@ -192,7 +190,7 @@ export async function validateBackendFileBuffer(
       };
     }
     const gifCheck = validateGifStructure(bytes, maxPixels);
-    const ok = gifCheck.ok && matchesExt;
+    const ok = gifCheck.valid && matchesExt;
     return {
       valid: ok,
       detectedType: 'image/gif',
@@ -217,7 +215,7 @@ export async function validateBackendFileBuffer(
       };
     }
     const webpCheck = validateWebpStructure(bytes, maxPixels);
-    const ok = webpCheck.ok && matchesExt;
+    const ok = webpCheck.valid && matchesExt;
     return {
       valid: ok,
       detectedType: 'image/webp',
@@ -242,7 +240,7 @@ export async function validateBackendFileBuffer(
       };
     }
     const pdfCheck = await validatePdfStructure(bytes, maxProcessingMs);
-    const ok = pdfCheck.ok && matchesExt;
+    const ok = pdfCheck.valid && matchesExt;
     return {
       valid: ok,
       detectedType: 'application/pdf',
@@ -313,7 +311,6 @@ export async function validateBackendFileBuffer(
     };
   }
 
-  // 3. Text, JSON, CSV, and source code files
   if (extensionValid) {
     const docLimit = resolveEffectiveLimit(SIZE_LIMITS.DOCUMENT_BYTES, options.maxBytesLimit);
     if (docLimit < 0 || bytes.byteLength > docLimit) {
