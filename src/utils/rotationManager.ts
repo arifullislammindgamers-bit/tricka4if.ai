@@ -1,18 +1,6 @@
+import { AiPipelineMode, ApiKeyRecord, AppSettings } from '../types';
 
-import {
-  AiPipelineMode,
-  ApiKeyRecord,
-  AppSettings,
-} from '../types';
-
-// ==========================================
-// PIPELINE PROVIDER PRIORITY
-// ==========================================
-
-const PIPELINE_PROVIDER_PRIORITY: Record<
-  AiPipelineMode,
-  Record<string, number>
-> = {
+const PIPELINE_PROVIDER_PRIORITY: Record<AiPipelineMode, Record<string, number>> = {
   auto: {
     groq: 100,
     gemini: 95,
@@ -29,7 +17,6 @@ const PIPELINE_PROVIDER_PRIORITY: Record<
     cohere: 45,
     custom: 30,
   },
-
   planner: {
     gemini: 100,
     openai: 95,
@@ -39,7 +26,6 @@ const PIPELINE_PROVIDER_PRIORITY: Record<
     sambanova: 75,
     custom: 30,
   },
-
   coder: {
     mistral: 100,
     groq: 95,
@@ -50,7 +36,6 @@ const PIPELINE_PROVIDER_PRIORITY: Record<
     sambanova: 78,
     custom: 30,
   },
-
   auditor: {
     deepseek: 100,
     chutes: 95,
@@ -60,7 +45,6 @@ const PIPELINE_PROVIDER_PRIORITY: Record<
     openai: 80,
     custom: 30,
   },
-
   debugger: {
     sambanova: 100,
     groq: 96,
@@ -72,160 +56,32 @@ const PIPELINE_PROVIDER_PRIORITY: Record<
   },
 };
 
-// ==========================================
-// TYPES
-// ==========================================
-
-interface RotationResult {
-  orderedKeys: ApiKeyRecord[];
-  didRotateByTime: boolean;
-  sleptKeyId: string | null;
-  nextActiveKeyId: string | null;
-}
-
-// ==========================================
-// HELPER: VALIDATE TIMESTAMP
-// ==========================================
-
-function isTimestampExpired(
-  timestamp: number | undefined,
-  now: number
-): boolean {
-  return (
-    !timestamp ||
-    !Number.isFinite(timestamp) ||
-    timestamp <= now
-  );
-}
-
-// ==========================================
-// HELPER: CHECK SLOT AVAILABILITY
-// ==========================================
-
-function isKeyReady(
-  key: ApiKeyRecord,
-  now: number
-): boolean {
-  if (!key.isActive) return false;
-
-  if (key.sleepReason === 'exhausted-no-renew') {
-    return false;
-  }
-
-  const cooldownExpired = isTimestampExpired(
-    key.cooldownUntil,
-    now
-  );
-
-  const resetExpired = isTimestampExpired(
-    key.nextResetAt,
-    now
-  );
-
-  // Both cooldown and reset timers must be finished.
-  return cooldownExpired && resetExpired;
-}
-
-// ==========================================
-// HELPER: PIPELINE PRIORITY
-// ==========================================
-
-function getProviderPriority(
-  providerId: string,
-  mode: AiPipelineMode
-): number {
-  const priorityMap =
-    PIPELINE_PROVIDER_PRIORITY[mode] ||
-    PIPELINE_PROVIDER_PRIORITY.auto;
-
-  return priorityMap[providerId] ?? 40;
-}
-
-// ==========================================
-// HELPER: ROTATION DURATION
-// ==========================================
-
-function getRunLimitMs(
-  settings: AppSettings
-): number {
-  const minutes = Number(settings.runDurationMinutes);
-
-  const validMinutes =
-    Number.isFinite(minutes) && minutes > 0
-      ? minutes
-      : 90;
-
-  return validMinutes * 60 * 1000;
-}
-
-// ==========================================
-// MAIN ROTATION MANAGER
-// ==========================================
-
 export function getOrderedCandidateKeys(
   keys: ApiKeyRecord[],
   settings: AppSettings,
   requireMedia: boolean,
   overrideMode?: AiPipelineMode
-): RotationResult {
+): {
+  orderedKeys: ApiKeyRecord[];
+  didRotateByTime: boolean;
+  sleptKeyId: string | null;
+  nextActiveKeyId: string | null;
+} {
   const now = Date.now();
+  const runLimitMs = (settings.runDurationMinutes || 90) * 60 * 1000;
+  const activeMode: AiPipelineMode = overrideMode || settings.pipelineMode || 'auto';
 
-  const activeMode: AiPipelineMode =
-    overrideMode || settings.pipelineMode || 'auto';
-
-  // ----------------------------------------
-  // 1. Validate API key list
-  // ----------------------------------------
-
-  if (!Array.isArray(keys) || keys.length === 0) {
-    return {
-      orderedKeys: [],
-      didRotateByTime: false,
-      sleptKeyId: null,
-      nextActiveKeyId: null,
-    };
-  }
-
-  // ----------------------------------------
-  // 2. Filter active and available slots
-  // ----------------------------------------
-
-  let readyKeys = keys.filter((key) =>
-    isKeyReady(key, now)
-  );
-
-  // ----------------------------------------
-  // 3. Media capability filtering
-  // ----------------------------------------
+  let readyKeys = keys.filter((k) => {
+    if (!k.isActive) return false;
+    if (k.sleepReason === 'exhausted-no-renew') return false;
+    const cooldownExpired = !k.cooldownUntil || k.cooldownUntil <= now;
+    const resetExpired = !k.nextResetAt || k.nextResetAt <= now;
+    return cooldownExpired || resetExpired;
+  });
 
   if (requireMedia) {
-    readyKeys = readyKeys.filter(
-      (key) =>
-        key.providerId === 'gemini' ||
-        key.supportsMedia === true
-    );
+    readyKeys = readyKeys.filter((k) => k.providerId === 'gemini' || k.supportsMedia);
   }
-
-  // ----------------------------------------
-  // 4. Selected model filtering
-  // ----------------------------------------
-
-  const selectedModel = settings.selectedModel;
-
-  if (
-    selectedModel &&
-    selectedModel !== 'auto'
-  ) {
-    readyKeys = readyKeys.filter(
-      (key) =>
-        Array.isArray(key.models) &&
-        key.models.includes(selectedModel)
-    );
-  }
-
-  // ----------------------------------------
-  // 5. No available API slots
-  // ----------------------------------------
 
   if (readyKeys.length === 0) {
     return {
@@ -236,88 +92,59 @@ export function getOrderedCandidateKeys(
     };
   }
 
-  // ----------------------------------------
-  // 6. Sort according to pipeline priority
-  // ----------------------------------------
-
-  readyKeys = [...readyKeys].sort(
-    (a, b) =>
-      getProviderPriority(b.providerId, activeMode) -
-      getProviderPriority(a.providerId, activeMode)
-  );
-
-  // ----------------------------------------
-  // 7. Find currently active slot
-  // ----------------------------------------
-
-  let currentActiveIndex = readyKeys.findIndex(
-    (key) => key.id === settings.activeKeyId
-  );
-
-  // If current slot is unavailable,
-  // start from highest priority ready slot.
-  if (currentActiveIndex === -1) {
-    currentActiveIndex = 0;
+  if (settings.selectedModel && settings.selectedModel !== 'auto') {
+    const matching = readyKeys.filter((k) => k.models.includes(settings.selectedModel));
+    if (matching.length > 0) {
+      const others = readyKeys.filter((k) => !k.models.includes(settings.selectedModel));
+      readyKeys = [...matching, ...others];
+    }
+  } else if (activeMode !== 'auto') {
+    const priorityMap =
+      PIPELINE_PROVIDER_PRIORITY[activeMode] || PIPELINE_PROVIDER_PRIORITY.auto;
+    readyKeys = [...readyKeys].sort(
+      (a, b) => (priorityMap[b.providerId] ?? 40) - (priorityMap[a.providerId] ?? 40)
+    );
+    const firstKey = readyKeys[0];
+    return {
+      orderedKeys: readyKeys,
+      didRotateByTime: false,
+      sleptKeyId: null,
+      nextActiveKeyId: firstKey ? firstKey.id : null,
+    };
   }
 
+  const foundIndex = readyKeys.findIndex((k) => k.id === settings.activeKeyId);
+  const currentActiveIndex = foundIndex >= 0 ? foundIndex : 0;
   const currentKey = readyKeys[currentActiveIndex];
 
-  // ----------------------------------------
-  // 8. Check automatic time rotation
-  // ----------------------------------------
-
-  const runLimitMs = getRunLimitMs(settings);
-
-  const rotationTimestamp =
-    currentKey.lastRotatedAt || currentKey.addedAt;
-
-  const elapsedTime =
-    typeof rotationTimestamp === 'number' &&
-    Number.isFinite(rotationTimestamp) &&
-    rotationTimestamp > 0
-      ? now - rotationTimestamp
-      : 0;
-
-  const shouldRotate =
-    settings.autoRotation1Hr === true &&
+  if (
+    settings.autoRotation1Hr &&
     readyKeys.length > 1 &&
-    elapsedTime >= runLimitMs;
-
-  if (shouldRotate) {
-    // Move to the next available slot.
-    const nextIndex =
-      (currentActiveIndex + 1) % readyKeys.length;
-
-    const rotatedQueue = [
-      ...readyKeys.slice(nextIndex),
-      ...readyKeys.slice(0, nextIndex),
-    ];
+    currentKey &&
+    now - (currentKey.lastRotatedAt || currentKey.addedAt) >= runLimitMs
+  ) {
+    const nextIndex = (currentActiveIndex + 1) % readyKeys.length;
+    const rotatedQueue = [...readyKeys.slice(nextIndex), ...readyKeys.slice(0, nextIndex)];
+    const firstRotated = rotatedQueue[0];
 
     return {
       orderedKeys: rotatedQueue,
       didRotateByTime: true,
       sleptKeyId: currentKey.id,
-      nextActiveKeyId: rotatedQueue[0]?.id || null,
+      nextActiveKeyId: firstRotated ? firstRotated.id : null,
     };
   }
 
-  // ----------------------------------------
-  // 9. Build active-first queue
-  // ----------------------------------------
-
-  const orderedQueue = [
+  const singleActiveQueue = [
     ...readyKeys.slice(currentActiveIndex),
     ...readyKeys.slice(0, currentActiveIndex),
   ];
-
-  // ----------------------------------------
-  // 10. Return rotation result
-  // ----------------------------------------
+  const firstActive = singleActiveQueue[0];
 
   return {
-    orderedKeys: orderedQueue,
+    orderedKeys: singleActiveQueue,
     didRotateByTime: false,
     sleptKeyId: null,
-    nextActiveKeyId: orderedQueue[0]?.id || null,
+    nextActiveKeyId: firstActive ? firstActive.id : null,
   };
 }
