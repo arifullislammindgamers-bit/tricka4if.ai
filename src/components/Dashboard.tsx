@@ -12,7 +12,6 @@ import {
   Clock,
   Power,
   RotateCcw,
-  Terminal,
   Sliders,
   Shuffle,
   Moon,
@@ -115,7 +114,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       return;
     }
 
-    if (trimmed !== 'ollama-local' && apiKeys.some((k) => k.apiKey === trimmed)) {
+    if (trimmed !== 'free' && apiKeys.some((k) => k.apiKey === trimmed)) {
       setStatusMsg({ type: 'error', text: 'এই API Key-টি ইতিমধ্যে ড্যাশবোর্ডে যুক্ত আছে!' });
       return;
     }
@@ -273,13 +272,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   return (
     <div className="flex-1 overflow-y-auto p-4 md:p-8 max-w-6xl mx-auto w-full space-y-6 pb-20">
-      {/* TRICK A4IF ৩৫-স্লট টার্গেট হেডার */}
       <div className="bg-gradient-to-r from-[#141923] via-[#181c26] to-[#12161f] border border-cyan-500/25 rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
-            <div className="w-11 h-11 rounded-xl bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center shrink-0">
-              <Terminal className="w-6 h-6 text-cyan-400" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="TRICK A4IF"
+              className="w-12 h-12 rounded-xl object-cover border border-cyan-400/40 shadow-md shrink-0"
+            />
             <div>
               <h1 className="text-lg sm:text-xl font-bold tracking-wide text-white">
                 TRICK A4IF <span className="text-cyan-400">UNIVERSAL 35-SLOT ENGINE</span>
@@ -332,7 +332,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </div>
 
-        {/* ৩৫-স্লট প্রগ্রেস বার */}
         <div>
           <div className="flex flex-wrap items-center justify-between text-xs mb-1.5 gap-2">
             <span className="text-gray-300 font-medium">
@@ -354,7 +353,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       </div>
 
-      {/* স্ট্যাটাস ও টাইমার কন্ট্রোল কার্ডস */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-4">
           <div className="flex items-center justify-between text-gray-400 text-xs sm:text-sm mb-1">
@@ -391,7 +389,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="text-[11px] text-gray-400 mt-0.5">{totalAllRequests} রিকোয়েস্ট</div>
         </div>
 
-        {/* ১–২ ঘণ্টা রান ও অটো-স্লিপ সেটিংস */}
         <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-4 space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs sm:text-sm text-gray-300 flex items-center gap-1.5 font-medium">
@@ -451,7 +448,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       </div>
 
-      {/* Universal API Key যুক্ত করার ফর্ম */}
       <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-5 sm:p-6 space-y-4">
         <div>
           <h2 className="text-base sm:text-lg font-semibold text-white mb-1 flex items-center gap-2">
@@ -526,7 +522,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </button>
           </div>
 
-          {/* কাস্টম API সিলেক্ট করলে Base URL এবং Model Name ইনপুট বক্স */}
           {selectedProviderMode === 'custom' && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3.5 rounded-xl bg-[#0d0e11] border border-cyan-500/30">
               <input
@@ -574,7 +569,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
         )}
       </div>
 
-      {/* সংযুক্ত স্লট ও লাইভ রিসেট + ডেইলি লিমিট মনিটর */}
       <div className="space-y-3">
         <h3 className="text-base font-semibold text-white">
           সংযুক্ত AI স্লট, ডেইলি কোটা ও রিসেট মনিটর ({apiKeys.length} / 35)
@@ -698,7 +692,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </div>
                   </div>
 
-                  {/* ডেইলি লিমিট ও কতক্ষণ চলবে বার */}
                   {item.quotaInfo && (
                     <div className="mt-3 rounded-xl px-3.5 py-2.5 bg-cyan-500/10 border border-cyan-500/20 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="flex items-center gap-1.5 text-cyan-300 font-medium">
@@ -711,7 +704,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </div>
                   )}
 
-                  {/* লাইভ রিসেট কাউন্টডাউন বা Non-Renewable স্ট্যাটাস বার */}
                   <div
                     className={`mt-2 rounded-xl px-3.5 py-2 border flex flex-wrap items-center justify-between gap-2 text-xs ${
                       isNonRenewable
@@ -790,7 +782,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
         )}
       </div>
 
-      {/* কাস্টম সিস্টেম ইনস্ট্রাকশন */}
       <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-5 sm:p-6">
         <div className="flex items-center justify-between mb-2">
           <h3 className="text-sm sm:text-base font-semibold text-white flex items-center gap-2">
@@ -813,7 +804,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
         />
       </div>
 
-      {/* ফ্রি API সাইট লিস্ট */}
       <div className="bg-[#16181d] border border-[#262932] rounded-2xl p-5 sm:p-6">
         <h3 className="text-base sm:text-lg font-semibold text-white mb-1">
           ভেরিফাইড ফ্রি API সোর্সসমূহ (রিসেট ও লিমিট তথ্যসহ)
